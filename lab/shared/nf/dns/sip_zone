@@ -1,0 +1,18 @@
+$ORIGIN ZONE_DOMAIN.
+$TTL 1W
+@                       1D IN SOA       localhost. root.localhost. (
+                                        1		; serial
+                                        3H              ; refresh
+                                        15M             ; retry
+                                        1W              ; expiry
+                                        1D )            ; minimum
+
+                        1D IN NS        ns
+ns                      1D IN A         DNS_IP
+
+; IMS domain of another operator, as seen from this network (RFC 3263 NAPTR and SRV): its requests go to
+; the IBCF of this operator, the border towards the inter-operator network (dns_init.sh, SIP_ZONES)
+entry                   1D IN A         ENTRY_IP
+_sip._udp               1D SRV 0 0 ENTRY_PORT entry
+
+@ 1D IN NAPTR 100 10 "s" "SIP+D2U" "" _sip._udp.ZONE_DOMAIN.

@@ -1,0 +1,11 @@
+# state of the running lab and results of the runs (lab/shared is mounted on /shared in every device)
+lab/shared/control/
+lab/shared/runs/
+lab/shared/env/run.env
+# outputs
+datasets/
+dist/
+__pycache__/
+*.pyc
+# Italian README: local only
+README.it.md

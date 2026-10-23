@@ -1,0 +1,19 @@
+# Settings of the development checks (ruff, pytest): make check
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["lab/shared/runs", "lab/shared/control", "datasets"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = [
+    "E501",  # long lines: the code keeps protocol messages and specification references on one line
+    "E731",  # small lambdas as local helpers are part of the code style
+    "E741",  # single-letter names such as l in parsers
+    "B904",  # exceptions re-raised as protocol errors on purpose
+    "B905",  # zip() over parallel lists of the same length
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

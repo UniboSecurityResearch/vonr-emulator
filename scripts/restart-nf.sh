@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# restart-nf.sh: restarts network functions of the lab after a change of their code or configuration (development)
+#   ./scripts/restart-nf.sh [role...]   Python: ue mtas asli mrf gtw msc ibcf pstn (default: all of them);
+#                                      OpenSIPS: pcscf icscf scscf (configuration copied again from lab/shared/nf;
+#                                      a restarted S-CSCF or P-CSCF forgets the registrations: restart ue as well)
+source "$(dirname "$0")/lib.sh"
+roles=("$@")
+((${#roles[@]})) || roles=(ue mtas asli mrf gtw msc ibcf pstn)
+ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
+for r in "${roles[@]}"; do
+	prog=$r
+	[[ $r == ue ]] && prog=ue_agent
+	devs=$([[ $r == pstn ]] && echo pstn || for o in $ops; do echo "${o}_$r"; done)
+	for d in $devs; do
+		case $r in
+			pcscf | icscf | scscf)
+				ksh "$d" "pkill -x opensips; sleep 1; source /etc/lab-functions.sh; lab_nf $r; \
+					COMPONENT_NAME=$r DEPLOY_MODE=5G lab_start $r /opensips_init.sh"
+				# the init waits for MySQL and 10 s more; then OpenSIPS must be running
+				for _ in $(seq 1 30); do
+					sleep 1
+					ksh "$d" "pgrep -x opensips > /dev/null" && break
+				done
+				if ksh "$d" "sleep 2; pgrep -x opensips > /dev/null"; then
+					ok "$d: OpenSIPS restarted"
+				else
+					ko "$d: OpenSIPS not running"
+					ksh "$d" "grep -E 'CRITICAL|ERROR' /var/log/$r.log | tail -5"
+				fi ;;
+			*)
+				# the supervisor of the device (lab_supervise) starts it again
+				ksh "$d" "pkill -f '^python3 -u /shared/py/nf/$prog.py'" && ok "$d: $prog restarted" ;;
+		esac
+	done
+done

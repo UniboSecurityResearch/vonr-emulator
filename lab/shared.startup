@@ -1,0 +1,114 @@
+#!/bin/bash
+# =============================================================================
+# shared.startup - run by Kathara on every device before <device>.startup
+#
+# 1) writes /etc/lab.env: the parameters of every device (/shared/env/common.env) followed by those of
+#    the operator of the device (/shared/env/<op>.env, <op> = the prefix of the device name, a_ or b_),
+#    with the names that the network functions expect (AMF_IP, PCSCF_IP, IMS_DOMAIN, ...). The files are
+#    written by scripts/genlab.py from lab/shared/py/topology.py, the description of the lab;
+# 2) writes /etc/lab-functions.sh: functions used by the device startups and the role scripts
+#    (/shared/roles/<role>.sh).
+# =============================================================================
+
+# files copied by Kathara may lose the execute bit
+chmod +x /shared/roles/*.sh /shared/nf/*/*.sh /shared/nf/*/*.py 2> /dev/null
+
+dev=$(hostname)
+op=${dev%%_*}
+[ "$op" = "$dev" ] && op=""
+{
+	cat /shared/env/common.env
+	[ -n "$op" ] && [ -f "/shared/env/$op.env" ] && cat "/shared/env/$op.env"
+	# parameters of the run (scripts/lab.sh start --set KEY=VALUE): /shared/env/run.env, last
+	[ -f /shared/env/run.env ] && cat /shared/env/run.env
+	echo "DEVICE=$dev"
+} > /etc/lab.env
+
+# lab_supervise <command...>: runs a daemon of the lab again when it exits (the Python network functions)
+cat > /usr/local/bin/lab_supervise << 'EOF'
+#!/bin/bash
+while true; do
+	"$@"
+	echo "[lab_supervise] $(date '+%F %T') $* exited with $?, restarting"
+	sleep 2
+done
+EOF
+chmod +x /usr/local/bin/lab_supervise
+
+cat > /etc/lab-functions.sh << 'EOF'
+# Functions common to the devices of the lab (sourced by the startups)
+set -a
+. /etc/lab.env
+set +a
+export PYTHONPATH=/shared/py${PYTHONPATH:+:$PYTHONPATH}
+
+# lab_ip <ip> [interface]: address (/24) on an interface (eth0, eth1... follow the order of the
+# collision domains of the device in lab.conf)
+lab_ip() {
+	local dev=${2:-eth0}
+	ip addr add "$1/24" dev "$dev"
+	ip link set "$dev" up
+}
+
+# lab_gw <router-ip>: default route through the router of the operator
+lab_gw() {
+	ip route replace default via "$1"
+}
+
+# lab_dns: the DNS of the IMS domain of the operator
+lab_dns() {
+	echo "nameserver $DNS_IP" > /etc/resolv.conf
+}
+
+# lab_nf <name> [mount]: the configuration of a network function from /shared/nf/<name> in /mnt/<mount>
+# (default <name>), where the init scripts of the images look for it
+lab_nf() {
+	local dst=/mnt/${2:-$1}
+	rm -rf "$dst"
+	mkdir -p "$dst"
+	cp -a "/shared/nf/$1/." "$dst/"
+	chmod +x "$dst"/*.sh "$dst"/*.py 2> /dev/null
+}
+
+# lab_wait_tcp <host> <port>: wait until a TCP service is reachable
+lab_wait_tcp() {
+	until timeout 1 bash -c "</dev/tcp/$1/$2" 2>/dev/null; do sleep 2; done
+}
+
+# lab_wait_core: wait until the NFs needed by the registration and the PDU sessions are registered in the
+# NRF and the UDR has the authentication data of every UE of the operator (provisioning completed)
+lab_wait_core() {
+	local pair i imsi_var
+	for pair in AUSF:AMF UDM:AMF UDR:UDM PCF:AMF SMF:AMF NSSF:AMF BSF:PCF; do
+		until curl -s --max-time 2 --http2-prior-knowledge \
+			"http://$NRF_IP:7777/nnrf-disc/v1/nf-instances?target-nf-type=${pair%:*}&requester-nf-type=${pair#*:}" 2>/dev/null |
+			grep -q '"nfInstanceId"'; do sleep 1; done
+	done
+	for ((i = 1; i <= UE_COUNT; i++)); do
+		imsi_var=UE${i}_IMSI
+		until curl -sf --max-time 2 --http2-prior-knowledge -o /dev/null \
+			"http://$UDR_IP:7777/nudr-dr/v1/subscription-data/imsi-${!imsi_var}/authentication-data/authentication-subscription"; do
+			sleep 1
+		done
+	done
+}
+
+# lab_start <name> <command...>: daemon in the background, log in /var/log/<name>.log
+lab_start() {
+	local name=$1; shift
+	nohup "$@" > "/var/log/${name}.log" 2>&1 < /dev/null &
+}
+
+# lab_tun: /dev/net/tun (UPF and UEs, without privileged containers)
+lab_tun() {
+	mkdir -p /dev/net
+	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+	chmod 666 /dev/net/tun
+}
+
+# lab_op_var <op> <name>: a parameter of another operator (A_IBCF_IPX_IP for lab_op_var a IBCF_IPX_IP)
+lab_op_var() {
+	local v="${1^^}_$2"
+	echo "${!v}"
+}
+EOF

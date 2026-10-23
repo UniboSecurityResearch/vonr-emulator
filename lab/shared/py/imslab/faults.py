@@ -1,0 +1,127 @@
+"""Faults injected into the application servers and gateways of the lab (the anomalies of the dataset).
+
+The generator writes the faults of a run to /shared/control/faults.json, a list of objects:
+  {"id": "f12", "device": "a_mtas", "type": "reply", "code": 500, "start": <epoch>, "end": <epoch>,
+   "caller": "393100000001", "callee": "393200000002", "prob": 1.0}
+and the devices read it again when it changes. A fault applies to the new calls (or to the messages) of the
+device within [start, end) whose caller (From / P-Asserted-Identity) and callee (Request-URI / To) match the
+given numbers (any, when missing) and, for an application server, whose session case (sescase of the P-Served-User:
+orig, term) is the given one. Types:
+  reply     the initial INVITE is answered with code (after delay seconds, 100 Trying first unless no_trying)
+  drop      the initial INVITE is not answered at all (the S-CSCF times out: 408, DefaultHandling)
+  delay     the initial INVITE is processed after delay seconds (slow application server)
+  filter    the messages of the call with the given method (and code, for the responses) and direction (in,
+            out) are dropped by the device (e.g. a lost ACK or BYE inside the network function)
+Every applied fault is written to the event log (kind "fault"), with the Call-ID and the ICID of the call:
+the dataset exporter labels the dialog with it.
+"""
+import json
+import os
+import random
+import time
+
+from . import sip as s
+
+PATH = "/shared/control/faults.json"
+
+
+class Faults:
+    def __init__(self, device, log):
+        self.device, self.log = device, log
+        self.faults = []
+        self.mtime = None
+        self.checked = 0
+
+    def attach(self, app):
+        app.stack.filters.append(lambda msg, direction, addr: self._filter(app, msg, direction))
+
+    def _load(self):
+        now = time.time()
+        if now - self.checked < 0.3:
+            return
+        self.checked = now
+        try:
+            m = os.stat(PATH).st_mtime
+        except OSError:
+            self.faults, self.mtime = [], None
+            return
+        if m == self.mtime:
+            return
+        try:
+            data = json.load(open(PATH))
+        except (OSError, ValueError):
+            return
+        self.mtime = m
+        self.faults = [f for f in data if f.get("device") == self.device]
+
+    def active(self, msg, types):
+        self._load()
+        now = time.time()
+        caller = s.number_of(s.uri_of(msg.get("P-Asserted-Identity"))) or s.number_of(s.uri_of(msg.get("From")))
+        callee = s.number_of(msg.ruri) if msg.is_request else ""
+        callee = callee or s.number_of(s.uri_of(msg.get("To")))
+        for f in self.faults:
+            if f.get("type") not in types:
+                continue
+            if not f.get("start", 0) <= now < f.get("end", 1e12):
+                continue
+            if f.get("caller") and f["caller"] != caller:
+                continue
+            if f.get("callee") and f["callee"] != callee:
+                continue
+            if f.get("sescase") and msg.is_request and msg.method == "INVITE" and \
+                    s.param(msg.get("P-Served-User"), "sescase") != f["sescase"]:
+                continue
+            if random.random() >= f.get("prob", 1.0):
+                continue
+            return f
+        return None
+
+    def note(self, f, msg, **kw):
+        self.log.write("fault", fault=f.get("id"), type=f.get("type"), call_id=msg.call_id, icid=msg.icid,
+                       method=msg.method, code=msg.code or None, **kw)
+
+    def apply_request(self, app, req, stx):
+        """Faults on a new initial INVITE: True if the fault took the request (no normal processing)."""
+        f = self.active(req, ("reply", "drop", "delay"))
+        if not f:
+            return False
+        self.note(f, req)
+        t = f["type"]
+        if t == "drop":
+            return True
+        if t == "reply":
+            if not f.get("no_trying"):
+                app.stack.reply(stx, req.response(100))
+            resp = req.response(int(f.get("code", 500)), f.get("reason"), to_tag=s.gen_tag())
+            if f.get("retry_after"):
+                resp.add("Retry-After", str(f["retry_after"]))
+            app.loop.call_later(float(f.get("delay", 0)), app.stack.reply, stx, resp)
+            return True
+        if t == "delay":
+            app.loop.call_later(float(f.get("delay", 2)), self._resume, app, req, stx)
+            return True
+        return False
+
+    def _resume(self, app, req, stx):
+        app.stack.reply(stx, req.response(100))
+        from .b2bua import Call
+        call = Call(app, req, stx)
+        app.calls[(req.call_id, call.a.dlg.local_tag)] = (call, call.a)
+        app.by_branch[req.branch] = call
+        app.route(call)
+
+    def _filter(self, app, msg, direction):
+        if not self.faults and (time.time() - self.checked) < 0.3:
+            return True
+        f = self.active(msg, ("filter",))
+        if not f or f.get("direction", "out") != direction:
+            return True
+        if f.get("method") and f["method"] != msg.method:
+            return True
+        if f.get("code") and int(f["code"]) != msg.code:
+            return True
+        if not f.get("requests", True) and msg.is_request:
+            return True
+        self.note(f, msg, direction=direction)
+        return False
