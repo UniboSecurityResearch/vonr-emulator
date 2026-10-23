@@ -7,6 +7,9 @@ the same as UERANSIM, Open5GS and PyHSS) and keeps the registration. The calls c
 when the generator publishes a run (/shared/control/run) the agent reads /shared/runs/<run>/plan/<device>.json
 and every UE places and answers its calls (imslab.ua). Events in /shared/runs/<run>/events/<device>.jsonl.
 
+With --roamers (device <op>_roam) the clients are those of the subscribers of other operators roaming in this
+network (ROAM1..ROAM<ROAM_COUNT>): home identities and keys, home IMS domain, the P-CSCF of this network.
+
 The UEs register without sec-agree (no IPsec SAs with the P-CSCF): the signalling of the core, the subject of the
 dataset, is the same; the Gm interface is not part of the flows.
 """
@@ -25,29 +28,29 @@ EXPIRES = 600
 
 
 class UeEndpoint(ua.Endpoint):
-    """Endpoint of one UE: its registration (IMS-AKA) and its line."""
+    """Endpoint of one UE: its registration (IMS-AKA) and its line. ident: n, imsi, msisdn, k, opc, imei, ip, domain
+    (the home IMS domain: of another operator for a roamer)."""
 
-    def __init__(self, loop, n, log):
-        self.n = n
-        self.imsi = ENV[f"UE{n}_IMSI"]
-        self.msisdn = ENV[f"UE{n}_MSISDN"]
-        self.k, self.opc = ENV[f"UE{n}_KI"], ENV[f"UE{n}_OPC"]
-        self.imei = ENV.get(f"UE{n}_IMEI", "")
-        super().__init__(loop, ENV[f"UE{n}_IPV4_IMS"], 5060, log, name=f"ue{n}", rtp_base=40000)
-        self.line = self.add_line(ua.Line(self, self.msisdn, f"sip:{self.msisdn}@{DOMAIN}", DOMAIN,
+    def __init__(self, loop, ident, log):
+        self.n = ident["n"]
+        self.imsi, self.msisdn = ident["imsi"], ident["msisdn"]
+        self.k, self.opc, self.imei = ident["k"], ident["opc"], ident.get("imei", "")
+        self.domain = ident["domain"]
+        super().__init__(loop, ident["ip"], 5060, log, name=ident["name"], rtp_base=40000)
+        self.line = self.add_line(ua.Line(self, self.msisdn, f"sip:{self.msisdn}@{self.domain}", self.domain,
                                           contact_user=self.imsi, imsi=self.imsi))
         self.line.pani = f"3GPP-NR-FDD; nrcgi={ENV['MCC']}{ENV['MNC']}000000010"
         self.line.next_hop = PCSCF
         self.line.registered = False
-        self.impu = f"sip:{self.imsi}@{DOMAIN}"
-        self.impi = f"{self.imsi}@{DOMAIN}"
+        self.impu = f"sip:{self.imsi}@{self.domain}"
+        self.impi = f"{self.imsi}@{self.domain}"
         self.reg_call_id = s.gen_call_id(self.ip)
         self.reg_tag = s.gen_tag()
         self.reg_cseq = 0
 
     def register(self, auth=None, expires=EXPIRES):
         self.reg_cseq += 1
-        m = s.Msg(f"REGISTER sip:{DOMAIN} SIP/2.0")
+        m = s.Msg(f"REGISTER sip:{self.domain} SIP/2.0")
         m.add("Via", self.stack.via())
         m.add("Max-Forwards", "70")
         m.add("From", f"<{self.impu}>;tag={self.reg_tag}")
@@ -57,7 +60,7 @@ class UeEndpoint(ua.Endpoint):
         inst = f';+sip.instance="<urn:gsma:imei:{self.imei[:8]}-{self.imei[8:14]}-0>"' if self.imei else ""
         m.add("Contact", f"<sip:{self.imsi}@{self.ip}:{self.port}>;expires={expires}{inst};{ua.MMTEL_REF}")
         m.add("Expires", str(expires))
-        m.add("Authorization", auth or aka.empty_authorization(self.impi, DOMAIN, f"sip:{DOMAIN}"))
+        m.add("Authorization", auth or aka.empty_authorization(self.impi, self.domain, f"sip:{self.domain}"))
         m.add("Supported", "path, gruu")
         m.add("Allow", ua.ALLOW)
         m.add("P-Access-Network-Info", self.line.pani)
@@ -65,16 +68,16 @@ class UeEndpoint(ua.Endpoint):
 
     def _reg_response(self, resp, expires):
         if resp is None:
-            self.event("register", ue=self.n, code=408)
+            self.event("register", ue=self.name, code=408)
             return self.loop.call_later(5, self.register)
         if resp.code == 401:
             ch = aka.challenge(resp.get("WWW-Authenticate"))
             rand, autn = aka.split_nonce(ch.get("nonce", ""))
             res, _ck, _ik, ok = aka.milenage(self.k, self.opc, rand, autn)
             if not ok:
-                self.event("register", ue=self.n, code=401, error="network authentication failed (MAC)")
+                self.event("register", ue=self.name, code=401, error="network authentication failed (MAC)")
                 return self.loop.call_later(10, self.register)
-            hdr = aka.authorization(self.impi, ch.get("realm", DOMAIN), ch["nonce"], f"sip:{DOMAIN}", "REGISTER",
+            hdr = aka.authorization(self.impi, ch.get("realm", self.domain), ch["nonce"], f"sip:{self.domain}", "REGISTER",
                                     res, qop="auth" if "auth" in ch.get("qop", "") else None)
             return self.register(hdr, expires)
         if 200 <= resp.code < 300:
@@ -84,11 +87,11 @@ class UeEndpoint(ua.Endpoint):
             self.line.registered = True
             # route set of the originating requests: the P-CSCF and the Service-Route (TS 24.229 clause 5.1.2A.1)
             self.line.route = [f"<sip:{PCSCF[0]}:{PCSCF[1]};lr>"] + resp.values("Service-Route")
-            self.event("register", ue=self.n, code=resp.code, impu=self.impu,
+            self.event("register", ue=self.name, code=resp.code, impu=self.impu,
                        associated=resp.values("P-Associated-URI"))
             self.loop.call_later(EXPIRES * 0.8, self.register)
             return
-        self.event("register", ue=self.n, code=resp.code)
+        self.event("register", ue=self.name, code=resp.code)
         self.loop.call_later(10, self.register)
 
 
@@ -101,8 +104,19 @@ def main():
     device = os.uname().nodename
     log = runlog.Log(device)
     loop = s.Loop()
-    count = int(ENV.get("UE_COUNT", "1"))
-    wanted = {ENV[f"UE{n}_IPV4_IMS"]: n for n in range(1, count + 1)}
+    idents = []
+    if "--roamers" in sys.argv:
+        # subscribers of other operators roaming here: home identities, access of this network (ACC<m>)
+        for m in range(1, int(ENV.get("ROAM_COUNT", "0")) + 1):
+            idents.append({"n": m, "name": f"roam{m}", "imsi": ENV[f"ROAM{m}_IMSI"], "msisdn": ENV[f"ROAM{m}_MSISDN"],
+                           "k": ENV[f"ROAM{m}_KI"], "opc": ENV[f"ROAM{m}_OPC"], "imei": ENV.get(f"ACC{m}_IMEI", ""),
+                           "ip": ENV[f"ROAM{m}_IPV4_IMS"], "domain": ENV[f"ROAM{m}_DOMAIN"]})
+    else:
+        for n in range(1, int(ENV.get("UE_COUNT", "1")) + 1):
+            idents.append({"n": n, "name": f"ue{n}", "imsi": ENV[f"UE{n}_IMSI"], "msisdn": ENV[f"UE{n}_MSISDN"],
+                           "k": ENV[f"UE{n}_KI"], "opc": ENV[f"UE{n}_OPC"], "imei": ENV.get(f"UE{n}_IMEI", ""),
+                           "ip": ENV[f"UE{n}_IPV4_IMS"], "domain": DOMAIN})
+    wanted = {i["ip"]: i for i in idents}
     eps = []
     started = set()
     deadline = time.time() + 300
@@ -113,7 +127,7 @@ def main():
             eps.append(ep)
             started.add(ip)
             loop.call_later(0.2 * len(eps), ep.register)
-            print(f"[ue-agent] UE{wanted[ip]} {ep.msisdn} on {ip}", flush=True)
+            print(f"[ue-agent] {ep.name} {ep.msisdn} ({ep.domain}) on {ip}", flush=True)
         loop.run_once(0.5)
     missing = set(wanted) - started
     if missing:

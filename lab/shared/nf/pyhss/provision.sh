@@ -39,7 +39,8 @@ apn_id() { # apn_id <name>: id of the APN, creating it if missing
 APN_INTERNET=$(apn_id internet)
 APN_IMS=$(apn_id ims)
 
-for ((n = 1; n <= UE_COUNT; n++)); do
+# the UEs of the operator and its subscribers roaming in other networks (HSS_SUB_COUNT)
+for ((n = 1; n <= ${HSS_SUB_COUNT:-$UE_COUNT}; n++)); do
 	UE=UE$n
 	imsi_var=${UE}_IMSI; msisdn_var=${UE}_MSISDN; ki_var=${UE}_KI; op_var=${UE}_OPC; amf_var=${UE}_AMF
 	IMSI=${!imsi_var}; MSISDN=${!msisdn_var}; KI=${!ki_var}; OPC=${!op_var}; AMF=${!amf_var}

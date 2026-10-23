@@ -43,6 +43,10 @@ class Lines:
                 self.lines[num] = {"kind": "cs", "op": op, "device": f"{op}_msc"}
         for num in t.pstn_numbers():
             self.lines[num] = {"kind": "pstn", "op": None, "device": "pstn"}
+        # subscribers roaming in another network: IMS lines of their home operator, UEs in the visited network
+        for r in t.roamers():
+            self.lines[r["msisdn"]] = {"kind": "ims", "op": r["home"], "device": f"{r['visited']}_roam",
+                                       "roaming": r["visited"]}
         self.busy = {n: [] for n in self.lines}
 
     def free(self, number, start, end):
@@ -101,7 +105,9 @@ def plan_calls(args, rnd, t0):
         cl, tl = lines.lines[caller], lines.lines[callee]
         call = {"id": cid, "t": round(start, 3), "end": round(end, 3), "variant": vname, "caller": caller,
                 "callee": callee, "caller_kind": ck, "callee_kind": tk, "orig_op": cl["op"] or "pstn",
-                "term_op": tl["op"] or "pstn", "roaming": "", "anomaly": "", "anomaly_nf": "", "forward_to": fwd}
+                "term_op": tl["op"] or "pstn", "anomaly": "", "anomaly_nf": "", "forward_to": fwd,
+                "roaming": " ".join(f"{who}@{line['roaming']}" for who, line in (("caller", cl), ("callee", tl))
+                                    if line.get("roaming"))}
         hangup = v.get("hangup", "caller")
         ce = {"id": cid, "t": call["t"], "role": "caller", "line": caller, "target": callee, "variant": vname,
               "talk": talk, "hangup": hangup, "device": cl["device"]}

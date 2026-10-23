@@ -13,6 +13,7 @@ Run it after changing the topology (`make lab` does it); the generated files are
 Usage: scripts/genlab.py [--check]   --check: exit 1 if the files on disk differ from the generated ones
 """
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,7 +45,7 @@ def operator_env(op):
     }
     for seg, n in t.SEGMENTS.items():
         env[f"{seg.upper()}_NET"] = f"{o['net']}.{n}.0/24"
-    for r in t.ROLES:
+    for r in t.roles(op):
         for seg, host, var in r.ifaces:
             env[var] = t.ip(op, seg, host)
     env["UPF_ADVERTISE_IP"] = env["UPF_IP"]
@@ -62,6 +63,27 @@ def operator_env(op):
         env[f"UE{i}_IMEI"] = f"35{ord(op) - 96}{i:011d}0"
         env[f"UE{i}_IMEISV"] = f"4370{ord(op) - 96}{i:011d}"
         env[f"UE{i}_KI"], env[f"UE{i}_OPC"], env[f"UE{i}_AMF"] = o["ki"], o["opc"], "8000"
+    # subscribers of this operator roaming elsewhere: their IMS subscriptions are in its HSS (UE<n> after the UEs)
+    out = t.roamers(home=op)
+    for r in out:
+        n = r["index"]
+        env[f"UE{n}_IMSI"], env[f"UE{n}_MSISDN"] = r["imsi"], r["msisdn"]
+        env[f"UE{n}_KI"], env[f"UE{n}_OPC"], env[f"UE{n}_AMF"] = o["ki"], o["opc"], "8000"
+    env["HSS_SUB_COUNT"] = str(o["ues"] + len(out))
+    # subscribers of other operators roaming here: access subscriptions (ACC<m>, in MongoDB) and the identities of
+    # their IMS clients in the device <op>_roam (ROAM<m>)
+    inb = t.roamers(visited=op)
+    env["ACC_COUNT"] = env["ROAM_COUNT"] = str(len(inb))
+    for r in inb:
+        m, h = r["acc_index"], r["home"]
+        env[f"ACC{m}_IMSI"], env[f"ACC{m}_IPV4_IMS"] = r["acc_imsi"], r["ip"]
+        env[f"ACC{m}_KI"], env[f"ACC{m}_OPC"], env[f"ACC{m}_AMF"] = o["ki"], o["opc"], "8000"
+        env[f"ACC{m}_IMEI"] = f"35{ord(op) - 96}{50 + m:011d}0"
+        env[f"ACC{m}_IMEISV"] = f"4370{ord(op) - 96}{50 + m:011d}"
+        env[f"ACC{m}_MSISDN"] = f"{o['msisdn']}{50 + m:02d}"
+        env[f"ROAM{m}_HOME"], env[f"ROAM{m}_DOMAIN"] = h, t.ims_domain(h)
+        env[f"ROAM{m}_IMSI"], env[f"ROAM{m}_MSISDN"], env[f"ROAM{m}_IPV4_IMS"] = r["imsi"], r["msisdn"], r["ip"]
+        env[f"ROAM{m}_KI"], env[f"ROAM{m}_OPC"] = t.OPERATORS[h]["ki"], t.OPERATORS[h]["opc"]
     return env
 
 
@@ -88,7 +110,7 @@ def common_env():
             env[var] = f"{t.IPX_NET}.{host}"
     for op in t.OPERATORS:
         for k, v in operator_env(op).items():
-            if not k.startswith("UE") or k.startswith("UE_"):
+            if not re.match(r"(UE|ACC|ROAM)\d", k):
                 env[f"{op.upper()}_{k}"] = v
     return env
 
@@ -123,7 +145,7 @@ def lab_conf():
     for op in t.OPERATORS:
         out.append(f"# ===================== {t.OPERATORS[op]['name']} (PLMN {t.OPERATORS[op]['mcc']}/"
                    f"{t.OPERATORS[op]['mnc']}, {t.ims_domain(op)}) =====================")
-        for r in t.ROLES:
+        for r in t.roles(op):
             dev(t.device(op, r.name), r, op, r.desc)
     out.append("# ===================== Shared: inter-operator network =====================")
     for r in t.SHARED:
@@ -147,7 +169,7 @@ def generated():
     for op in t.OPERATORS:
         files.append(write_env(os.path.join(LAB, "shared", "env", f"{op}.env"), operator_env(op),
                                f"{t.OPERATORS[op]['name']}"))
-        for r in t.ROLES:
+        for r in t.roles(op):
             files.append(startup(t.device(op, r.name), r, op))
     for r in t.SHARED:
         files.append(startup(r.name, r, None))

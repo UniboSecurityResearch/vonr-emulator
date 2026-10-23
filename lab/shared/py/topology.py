@@ -31,7 +31,18 @@ OPERATORS = {
     "b": {"name": "Operator B", "mcc": "001", "mnc": "02", "net": "10.20", "ue_net": "10.21", "ipx": 20,
           "msisdn": "3932000000", "cs_msisdn": "3932900000", "ues": 6, "cs_users": 4,
           "ki": "0396EB317B6D1C36F19C1C84CD6FFD16", "opc": "D25A3D0E6A1B6E8C7F0D2B4A9C8E7F61"},
+    # an operator of another country, whose subscribers roam in the networks of A and B
+    "c": {"name": "Operator C", "mcc": "999", "mnc": "70", "net": "10.30", "ue_net": "10.31", "ipx": 30,
+          "msisdn": "4477009000", "cs_msisdn": "4477009009", "ues": 4, "cs_users": 2,
+          "ki": "8BAF473F2F8FD09487CCCBD7097C6862", "opc": "8E27B6AF0E692E750F32667A3B14605D"},
 }
+
+# IMS roaming with local breakout of the ims DNN (GSMA IR.65): (home, visited, count) subscribers of <home> on the
+# RAN of <visited>, which register to their home IMS through the P-CSCF of the visited network and the IBCFs. In this
+# version of the lab their 5G access is a subscription of the visited network (the device <visited>_roam): the
+# roaming of the 5G core (SEPP, N32) is not modelled yet.
+ROAMING = [("c", "a", 2), ("c", "b", 2), ("b", "a", 1)]
+ACCESS_BASE = 50          # index of the first access subscription of the roamers in the visited network
 
 SEGMENTS = {"radio": 1, "ran": 2, "sbi": 3, "n4": 4, "n6": 5, "ims": 6}
 IPX_NET = "10.250.0"
@@ -97,6 +108,10 @@ ROLES = [
          "IBCF: SIP border towards the other operators"),
 ]
 
+# UEs of the roamers in a visited network (only for the operators that host roamers)
+ROAM = Role("roam", "ueransim", [("radio", 25, "NR_ROAM_IP")],
+            "UERANSIM UEs of the subscribers of other operators roaming in this network, and their IMS clients")
+
 # devices outside the operators, on ipx
 SHARED = [
     Role("pstn", "idms", [("ipx", 250, "PSTN_IP")], "PSTN emulator: fixed-line subscribers behind the gateways"),
@@ -139,6 +154,30 @@ def subscribers(op):
     return out
 
 
+def roles(op):
+    """The roles of the devices of an operator."""
+    return ROLES + ([ROAM] if any(v == op for _h, v, _n in ROAMING) else [])
+
+
+def roamers(visited=None, home=None):
+    """The roaming subscribers: dicts with home, visited, the home identities (index, imsi, msisdn) and the access
+    subscription in the visited network (acc_index, acc_imsi, ip)."""
+    out, next_home, next_acc = [], {}, {}
+    for h, v, count in ROAMING:
+        for _ in range(count):
+            next_home[h] = next_home.get(h, OPERATORS[h]["ues"]) + 1
+            next_acc[v] = next_acc.get(v, 0) + 1
+            hi, ai = next_home[h], ACCESS_BASE + next_acc[v]
+            o, ov = OPERATORS[h], OPERATORS[v]
+            r = {"home": h, "visited": v, "index": hi, "msisdn": f"{o['msisdn']}{hi:02d}",
+                 "imsi": f"{o['mcc']}{o['mnc']}{hi:0{15 - len(o['mcc']) - len(o['mnc'])}d}",
+                 "acc_index": next_acc[v], "acc_imsi": f"{ov['mcc']}{ov['mnc']}{ai:0{15 - len(ov['mcc']) - len(ov['mnc'])}d}",
+                 "ip": f"{ov['ue_net']}.0.{ai + 1}"}
+            if (visited is None or v == visited) and (home is None or h == home):
+                out.append(r)
+    return out
+
+
 def cs_subscribers(op):
     o = OPERATORS[op]
     return [f"{o['cs_msisdn']}{i:02d}" for i in range(1, o["cs_users"] + 1)]
@@ -152,7 +191,7 @@ def nf_map():
     """Address -> (operator, role, NF identifier of the dataset or None) for every lab address."""
     out = {}
     for op in OPERATORS:
-        for r in ROLES:
+        for r in roles(op):
             for seg, host, _ in r.ifaces:
                 out[ip(op, seg, host)] = (op, r.name, NF_IDS.get(r.name))
     for r in SHARED:
