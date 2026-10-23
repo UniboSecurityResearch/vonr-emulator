@@ -44,7 +44,8 @@ for ((n = 1; n <= ${HSS_SUB_COUNT:-$UE_COUNT}; n++)); do
 	UE=UE$n
 	imsi_var=${UE}_IMSI; msisdn_var=${UE}_MSISDN; ki_var=${UE}_KI; op_var=${UE}_OPC; amf_var=${UE}_AMF
 	IMSI=${!imsi_var}; MSISDN=${!msisdn_var}; KI=${!ki_var}; OPC=${!op_var}; AMF=${!amf_var}
-	IFC=default_ifc.xml
+	# iFC template of the user: default_ifc.xml (MMTel), bcc_ifc.xml for the members of the BCC group (UE<n>_IFC)
+	ifc_var=${UE}_IFC; IFC=${!ifc_var:-default_ifc.xml}
 	[ -n "$IMSI" ] || continue
 
 	AUC_ID=$(curl -s "$API/auc/imsi/$IMSI" | jq -r '.auc_id // empty')

@@ -50,6 +50,7 @@ cp /mnt/pyhss/config.yaml ./
 # 5G-roaming: iFC template of the MMTel subscribers (mmtel_ifc.xml: lawful interception AS and MTAS, originating
 # and terminating) with the host names of the application servers of the operator
 cp /mnt/pyhss/mmtel_ifc.xml ./default_ifc.xml
+cp /mnt/pyhss/bcc_ifc.xml ./bcc_ifc.xml
 cp /mnt/pyhss/default_sh_user_data.xml ./
 INSTALL_PREFIX="/pyhss"
 sed -i 's|PYHSS_IP|'$PYHSS_IP'|g' ./config.yaml
@@ -59,7 +60,7 @@ sed -i 's|OP_MCC|'$MCC'|g' ./config.yaml
 sed -i 's|OP_MNC|'$MNC'|g' ./config.yaml
 sed -i 's|MYSQL_IP|'$MYSQL_IP'|g' ./config.yaml
 sed -i 's|INSTALL_PREFIX|'$INSTALL_PREFIX'|g' ./config.yaml
-sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' ./default_ifc.xml
+sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' ./default_ifc.xml ./bcc_ifc.xml
 # public service identities hosted by the application servers of the operator (pyhss-psi-lir.patch of the
 # image: the LIR of the I-CSCF for one of them gives the AS): HSS_PSIS = "<identity>=<AS URI> ..."
 PSIS=""

@@ -63,6 +63,9 @@ def operator_env(op):
         env[f"UE{i}_IMEI"] = f"35{ord(op) - 96}{i:011d}0"
         env[f"UE{i}_IMEISV"] = f"4370{ord(op) - 96}{i:011d}"
         env[f"UE{i}_KI"], env[f"UE{i}_OPC"], env[f"UE{i}_AMF"] = o["ki"], o["opc"], "8000"
+        if i <= o.get("bcc_users", 0):
+            env[f"UE{i}_IFC"] = "bcc_ifc.xml"
+    env["BCC_MEMBERS"] = " ".join(m for i, _imsi, m, _ip in t.subscribers(op) if i <= o.get("bcc_users", 0))
     # subscribers of this operator roaming elsewhere: their IMS subscriptions are in its HSS (UE<n> after the UEs)
     out = t.roamers(home=op)
     for r in out:
@@ -93,6 +96,7 @@ def common_env():
         "IPX_NET": f"{t.IPX_NET}.0/24",
         "PSTN_PREFIX": t.PSTN_PREFIX,
         "PSTN_USERS": str(t.PSTN_USERS),
+        "EMERGENCY_NUMBERS": " ".join(t.EMERGENCY),
         "MAX_NUM_UE": "1024",
         "UPF_TUNTAP_MODE": "tun",
         "UPF_INTERNET_APN_IF_NAME": "ogstun",

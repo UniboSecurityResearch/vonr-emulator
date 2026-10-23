@@ -17,6 +17,7 @@ ua_fault (anomalies of the user equipment): no_ack, no_prack, no_update, double_
   bye_before_ack, wrong_rack, malformed_sdp, cancel_after_answer, no_answer_prack (UAS: never answers the PRACK).
 Every call writes "call" events to the log: plan id, Call-ID, role, final code, times.
 """
+import os
 import random
 import socket
 import struct
@@ -26,6 +27,7 @@ from . import sdp as sdpmod
 from . import sip as s
 
 MMTEL = "urn:urn-7:3gpp-service.ims.icsi.mmtel"
+EMERGENCY = tuple(os.environ.get("EMERGENCY_NUMBERS", "112").split())
 MMTEL_REF = '+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"'
 ALLOW = "INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, INFO, REFER, NOTIFY, OPTIONS, MESSAGE"
 
@@ -321,6 +323,11 @@ class Line:
             call.later(float(p["dtmf"]), self._info, call)
         if p.get("update") is not None:
             call.later(float(p["update"]), self._refresh, call)
+        if p.get("invite") and call.role == "caller":
+            # ad hoc conference (RFC 4579, TS 24.605): subscription to the conference state, then the focus is
+            # asked to invite the participant
+            call.later(0.3, self._conf_subscribe, call)
+            call.later(1.0, self._conf_refer, call, p["invite"])
         if (p.get("hangup") or "caller") == call.role:
             call.later(talk, self._bye, call)
 
@@ -338,6 +345,20 @@ class Line:
                 if direction == "sendrecv":
                     call.start_media()
         call.dlg.request("INVITE", done, body=call.sess.build(preconditions=False, direction=direction))
+
+    def _conf_subscribe(self, call):
+        if call.ended or call.state != "confirmed":
+            return
+        call.dlg.request("SUBSCRIBE", lambda t, r: None, headers=[("Event", "conference"), ("Expires", "600"),
+                                                                    ("Accept", "application/conference-info+xml")])
+
+    def _conf_refer(self, call, number):
+        if call.ended or call.state != "confirmed":
+            return
+        call.log("refer", invite=number)
+        call.dlg.request("REFER", lambda t, r: None,
+                         headers=[("Refer-To", f"<sip:{number}@{self.domain};user=phone;method=INVITE>"),
+                                  ("Referred-By", f"<{self.uri}>")])
 
     def _info(self, call):
         if call.ended or call.state != "confirmed":
@@ -597,7 +618,14 @@ class Endpoint:
     def route_for(self, line, plan):
         """(Request-URI, first hop, route set) of an originating call: by default towards the number in the domain
         of the line, through its route set (UE: P-CSCF and Service-Route) and its next hop."""
-        ruri = f"sip:{plan['target']}@{plan.get('target_domain') or line.domain};user=phone"
+        target = plan["target"]
+        if target in EMERGENCY:
+            # emergency session (TS 24.229 clause 5.1.6.8.3): towards the P-CSCF only, not the Service-Route
+            return "urn:service:sos", line.next_hop, line.route[:1]
+        if not target.isdigit():
+            # a public service identity (e.g. the conference factory)
+            return f"sip:{target}@{plan.get('target_domain') or line.domain}", line.next_hop, line.route
+        ruri = f"sip:{target}@{plan.get('target_domain') or line.domain};user=phone"
         return ruri, line.next_hop, line.route
 
     def add_line(self, line):

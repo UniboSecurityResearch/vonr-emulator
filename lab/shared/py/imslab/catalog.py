@@ -14,7 +14,8 @@ EXPECT = {"busy": 486, "decline": 603, "cancel-ringing": 487, "unavailable": 480
           "baoc": 403, "baoc-announcement": 403, "baic": 603}
 
 # Variants. kind: caller kind -> callee kind ("ims" a 5G subscriber, "cs" a CS subscriber behind the MSC, "pstn" a
-# fixed-line number); xop: probability that caller and callee belong to different operators; callee/caller: the
+# fixed-line number, "psap" the emergency number, "conf" an ad hoc conference of the caller to which the focus invites
+# a 5G subscriber); xop: probability that caller and callee belong to different operators; callee/caller: the
 # behaviour; svc: the MMTel services of the callee ("fwd" is replaced by a third party) or of the caller ("caller_svc")
 VARIANTS = {
     "basic":            {"w": 14, "kind": ("ims", "ims"), "xop": 0.5},
@@ -46,6 +47,10 @@ VARIANTS = {
     "to-cs":            {"w": 4, "kind": ("ims", "cs"), "xop": 0.4},
     "from-cs":          {"w": 4, "kind": ("cs", "ims"), "xop": 0.0},
     "cs-to-pstn":       {"w": 1, "kind": ("cs", "pstn"), "xop": 0.0},
+    # rare in the operational traces: an emergency session now and then
+    "emergency":        {"w": 1, "kind": ("ims", "psap"), "xop": 0.0},
+    # not in the default mix (w 0): ad hoc conferences with the focus of the BCCAS, only with --only conference
+    "conference":       {"w": 0, "kind": ("ims", "conf"), "xop": 0.5, "talk": (6, 9)},
     "pstn-to-cs":       {"w": 1, "kind": ("pstn", "cs"), "xop": 0.0},
 }
 
@@ -79,6 +84,10 @@ ANOMALIES = {
     "ue-cancel-race":    {"w": 2, "where": "ue", "side": "caller", "ua_fault": {"cancel_after_answer": True}},
     "ue-no-bye-answer":  {"w": 2, "where": "ue", "side": "callee", "ua_fault": {"no_bye_response": True}},
     "ue-no-prack-answer": {"w": 2, "where": "ue", "side": "callee", "ua_fault": {"no_answer_prack": True}},
+    "ibcf-403":          {"w": 3, "where": "nf", "role": "ibcf", "fault": {"type": "reply", "code": 403,
+                                                                           "reason": "Forbidden - interconnection policy"},
+                          "xop_only": True},
+    "ibcf-no-answer":    {"w": 2, "where": "nf", "role": "ibcf", "fault": {"type": "drop"}, "xop_only": True},
     "scscf-loss":        {"w": 3, "where": "net", "role": "scscf", "netem": "loss 40%"},
     "icscf-delay":       {"w": 2, "where": "net", "role": "icscf", "netem": "delay 1800ms 200ms"},
     "pcscf-loss":        {"w": 2, "where": "net", "role": "pcscf", "netem": "loss 40%"},

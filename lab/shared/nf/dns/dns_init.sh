@@ -11,6 +11,7 @@ render() { # render <file>: placeholders replaced with the parameters of /etc/la
 		-e "s|DNS_IP|$DNS_IP|g" -e "s|PCSCF_IP|$PCSCF_IP|g" -e "s|ICSCF_IP|$ICSCF_IP|g" -e "s|SCSCF_IP|$SCSCF_IP|g" \
 		-e "s|PYHSS_IP|$PYHSS_IP|g" -e "s|MTAS_IP|$MTAS_IP|g" -e "s|ASLI_IP|$ASLI_IP|g" -e "s|MRF_IP|$MRF_IP|g" \
 		-e "s|GTW_IP|$GTW_IP|g" -e "s|MSC_IP|$MSC_IP|g" -e "s|IBCF_IP|$IBCF_IP|g" -e "s|OSMOEPDG_IP|$OSMOEPDG_IP|g" \
+		-e "s|ECSCF_IP|$ECSCF_IP|g" -e "s|BCCAS_IP|$BCCAS_IP|g" -e "s|ATCF_IP|$ATCF_IP|g" \
 		-e "s|PCRF_IP|$PCRF_IP|g" -e "s|ENTITLEMENT_SERVER_IP|$ENTITLEMENT_SERVER_IP|g" \
 		-e "s|DOCKER_HOST_IP|$DOCKER_HOST_IP|g" "$1"
 }

@@ -10,11 +10,11 @@
 # captures once, at its sender, also when the network loses it afterwards; the messages of the UEs, of the
 # PSTN emulator and of the other operators towards this network are in the captures of their receivers' replies
 # only (they are not network functions of the dataset). SIP over UDP and TCP on 5060 (P-CSCF, application
-# servers, IBCF), 4060 (I-CSCF) and 6060 (S-CSCF), with the IP fragments of the large messages.
+# servers, IBCF), 5070 (conference focus), 4060 (I-CSCF) and 6060 (S-CSCF), with the IP fragments of the large messages.
 source "$(dirname "$0")/lib.sh"
 
-ROLES="pcscf icscf scscf mtas asli mrf gtw msc ibcf"
-FILTER='((udp or tcp) and (port 5060 or port 4060 or port 6060)) or (ip[6:2] & 0x1fff != 0)'
+ROLES="pcscf icscf scscf mtas asli mrf gtw msc ibcf ecscf bccas atcf"
+FILTER='((udp or tcp) and (port 5060 or port 5070 or port 4060 or port 6060)) or (ip[6:2] & 0x1fff != 0)'
 
 devices() {
 	local op r

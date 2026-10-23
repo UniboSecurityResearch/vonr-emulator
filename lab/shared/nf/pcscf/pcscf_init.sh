@@ -73,6 +73,8 @@ sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' /etc/opensips/opensips.cfg
 sed -i 's|EPC_DOMAIN|'$EPC_DOMAIN'|g' /etc/opensips/opensips.cfg
 sed -i 's|SCSCF_IP|'$SCSCF_IP'|g' /etc/opensips/opensips.cfg
 sed -i 's|IBCF_IP|'$IBCF_IP'|g' /etc/opensips/opensips.cfg
+sed -i -e 's|ATCF_IP|'$ATCF_IP'|g' -e 's|ECSCF_IP|'$ECSCF_IP'|g' -e "s/EMERGENCY_RE/${EMERGENCY_NUMBERS// /|}/g" \
+	/etc/opensips/opensips.cfg
 sed -i 's|RTPENGINE_IP|'$RTPENGINE_IP'|g' /etc/opensips/opensips.cfg
 # 5G-MCPTT: SRTP between UE and RTPEngine in the MCPTT sessions towards the UE (shared.startup)
 # with MCPTT_AS_MODE=split the MCPTT voice is encrypted end-to-end by the clients (PCK, GMK): no SDES

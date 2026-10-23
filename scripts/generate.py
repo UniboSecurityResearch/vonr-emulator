@@ -43,6 +43,8 @@ class Lines:
                 self.lines[num] = {"kind": "cs", "op": op, "device": f"{op}_msc"}
         for num in t.pstn_numbers():
             self.lines[num] = {"kind": "pstn", "op": None, "device": "pstn"}
+        for num in t.EMERGENCY:
+            self.lines[num] = {"kind": "psap", "op": None, "device": "pstn"}
         # subscribers roaming in another network: IMS lines of their home operator, UEs in the visited network
         for r in t.roamers():
             self.lines[r["msisdn"]] = {"kind": "ims", "op": r["home"], "device": f"{r['visited']}_roam",
@@ -68,8 +70,9 @@ def rng_value(rnd, v):
 def plan_calls(args, rnd, t0):
     lines = Lines()
     ops = list(t.OPERATORS)
-    vnames = [v for v in catalog.VARIANTS if not args.only or v in args.only.split(",")]
-    vweights = [catalog.VARIANTS[v]["w"] for v in vnames]
+    vnames = [v for v in catalog.VARIANTS if (v in args.only.split(",") if args.only else catalog.VARIANTS[v]["w"])]
+    # the variants named with --only count even with weight 0 (e.g. conference)
+    vweights = [catalog.VARIANTS[v]["w"] or 1 for v in vnames]
     anames = [a for a in catalog.ANOMALIES if not args.only_anomalies or a in args.only_anomalies.split(",")]
     calls, faults, mmtel, net = [], [], {}, []
     when = t0
@@ -89,7 +92,9 @@ def plan_calls(args, rnd, t0):
         op_a = rnd.choice(ops)
         op_b = rnd.choice([o for o in ops if o != op_a]) if rnd.random() < v.get("xop", 0) else op_a
         caller = lines.pick(rnd, ck, None if ck == "pstn" else op_a, start - 0.5, end + 2)
-        callee = lines.pick(rnd, tk, None if tk == "pstn" else op_b, start - 0.5, end + 2, exclude=(caller,))
+        # conference: the "callee" is the participant that the focus invites (a 5G subscriber)
+        callee = lines.pick(rnd, "ims" if tk == "conf" else tk, None if tk in ("pstn", "psap") else op_b,
+                            start - 0.5, end + 2, exclude=(caller,))
         fwd = None
         if any(x == "fwd" for x in v.get("svc", {}).values()):
             fwd = lines.pick(rnd, "ims", rnd.choice(ops), start - 0.5, end + 6, exclude=(caller, callee))
@@ -105,16 +110,18 @@ def plan_calls(args, rnd, t0):
         cl, tl = lines.lines[caller], lines.lines[callee]
         call = {"id": cid, "t": round(start, 3), "end": round(end, 3), "variant": vname, "caller": caller,
                 "callee": callee, "caller_kind": ck, "callee_kind": tk, "orig_op": cl["op"] or "pstn",
-                "term_op": tl["op"] or "pstn", "anomaly": "", "anomaly_nf": "", "forward_to": fwd,
+                "term_op": tl["op"] or tk, "anomaly": "", "anomaly_nf": "", "forward_to": fwd,
                 "roaming": " ".join(f"{who}@{line['roaming']}" for who, line in (("caller", cl), ("callee", tl))
                                     if line.get("roaming"))}
         hangup = v.get("hangup", "caller")
         ce = {"id": cid, "t": call["t"], "role": "caller", "line": caller, "target": callee, "variant": vname,
               "talk": talk, "hangup": hangup, "device": cl["device"]}
+        if tk == "conf":
+            ce["target"], ce["invite"] = "conference", callee
         for k, val in v.get("caller", {}).items():
             ce[k] = list(val) if k == "hold" else rng_value(rnd, val)
         te = {"id": cid, "t": call["t"], "role": "callee", "line": callee, "from": caller if not ce.get(
-            "anonymous") else "", "answer": "accept", "ring": ring, "talk": talk, "hangup": hangup,
+            "anonymous") and tk != "conf" else "", "answer": "accept", "ring": ring, "talk": talk, "hangup": hangup,
               "device": tl["device"]}
         te.update(v.get("callee", {}))
         entries = [ce, te]

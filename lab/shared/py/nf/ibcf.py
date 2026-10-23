@@ -40,7 +40,7 @@ import time
 import zlib
 
 sys.path.insert(0, "/shared/py")
-from imslab import sip as s  # noqa: E402
+from imslab import faults, runlog, sip as s  # noqa: E402
 
 PORT = 5060
 TOPOLOGY = ("Via", "Record-Route", "Route", "Path", "Service-Route")
@@ -201,6 +201,8 @@ class Ibcf:
                 self.peers[env[f"{o.upper()}_IMS_DOMAIN"].lower()] = env[f"{o.upper()}_IBCF_IPX_IP"]
         self.peer_ips = set(self.peers.values())
         self.send = send                 # send(side, data, (ip, port)), side "in" or "out"
+        self.faults = None
+        self.rejected = {}               # branch of an INVITE answered here with a final response -> time
         self.nets = [env["LAB_NETWORK"], env["UE_IPV4_IMS"]]
         self.thig = None
         if env.get("IBCF_THIG", "1") == "1":
@@ -237,6 +239,11 @@ class Ibcf:
             self.send(side, data, dest, conn)
 
     def reply(self, req, src, code, reason, conn=None):
+        if req.method == "INVITE":
+            # the ACK of this final response ends here (hop by hop), not at the next hop
+            now = time.time()
+            self.rejected = {b: t for b, t in self.rejected.items() if now - t < 64}
+            self.rejected[req.branch] = now
         resp = req.response(code, reason, to_tag=s.gen_tag())
         log(f"[{req.call_id}] {req.method} {req.ruri}: {code} {reason}")
         self.transmit(self.side(src), resp.to_bytes(), req.top_via_addr() or src, conn)
@@ -280,6 +287,8 @@ class Ibcf:
             self.response(msg, src)
 
     def request(self, msg, src, conn=None):
+        if msg.method == "ACK" and msg.branch in self.rejected:
+            return
         from_peer = src[0] in self.peer_ips
         vias = values(msg, "Via")
         top = vias[0]
@@ -295,6 +304,16 @@ class Ibcf:
         mf = int(mf) if mf.isdigit() else 70
         if mf <= 0:
             return self.reply(msg, src, 483, "Too Many Hops", conn)
+        if self.faults and msg.method == "INVITE" and not msg.to_tag:
+            # injected faults (imslab.faults): a border policy that rejects the session, or a border that does not
+            # answer; the matching is done before the THIG tokens are opened (caller and callee numbers only)
+            f = self.faults.active(msg, ("reply", "drop"))
+            if f:
+                self.faults.note(f, msg)
+                if f["type"] == "reply":
+                    self.transmit(self.side(src), msg.response(100).to_bytes(), msg.top_via_addr() or src, conn)
+                    return self.reply(msg, src, int(f.get("code", 403)), f.get("reason") or "Forbidden", conn)
+                return
         msg.set("Max-Forwards", str(mf - 1))
         if msg.method == "INVITE":
             # 100 Trying of its own, as the border elements of the operators (stateful towards the 100s: the
@@ -488,6 +507,7 @@ def main():
     env = dict(os.environ)
     transport = Transport({"in": env["IBCF_IP"], "out": env["IBCF_IPX_IP"]})
     ibcf = Ibcf(env, transport.send)
+    ibcf.faults = faults.Faults(os.uname().nodename, runlog.Log())
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"IBCF {env['IMS_DOMAIN']}: {ibcf.in_ip}:{PORT} (this network), {ibcf.out_ip}:{PORT} (ipx, peers "
         + ", ".join(f"{d}={ip}" for d, ip in ibcf.peers.items()) + f"), UDP and TCP, I-CSCF {ibcf.icscf[0]}:"

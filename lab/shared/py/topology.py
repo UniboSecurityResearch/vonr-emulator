@@ -22,18 +22,19 @@ IMAGE = "5g-mcptt/{}:1.0"
 # Operators. net: first two octets of the lab networks; ue_net: of the UE pool (ims DNN, a /24);
 # ipx: host number of the router on ipx (the IBCF is ipx + 1); msisdn / cs_msisdn: prefix of the
 # MSISDNs of the 5G (IMS) and of the circuit-switched subscribers (behind the MSC), followed by two digits;
-# ues: UEs of the UERANSIM device; cs_users: subscribers of the CS network of the operator; ki, opc: USIM
+# ues: UEs of the UERANSIM device; cs_users: subscribers of the CS network of the operator; bcc_users: the first UEs,
+# members of a group with the broadcast call control service (BCCAS in their iFCs); ki, opc: USIM
 # test keys of the subscribers of the operator (UERANSIM runs all the UEs of a device with the same keys).
 OPERATORS = {
     "a": {"name": "Operator A", "mcc": "001", "mnc": "01", "net": "10.10", "ue_net": "10.11", "ipx": 10,
-          "msisdn": "3931000000", "cs_msisdn": "3931900000", "ues": 6, "cs_users": 4,
+          "msisdn": "3931000000", "cs_msisdn": "3931900000", "ues": 6, "cs_users": 4, "bcc_users": 2,
           "ki": "465B5CE8B199B49FAA5F0A2EE238A6BC", "opc": "E8ED289DEBA952E4283B54E88E6183CA"},
     "b": {"name": "Operator B", "mcc": "001", "mnc": "02", "net": "10.20", "ue_net": "10.21", "ipx": 20,
-          "msisdn": "3932000000", "cs_msisdn": "3932900000", "ues": 6, "cs_users": 4,
+          "msisdn": "3932000000", "cs_msisdn": "3932900000", "ues": 6, "cs_users": 4, "bcc_users": 2,
           "ki": "0396EB317B6D1C36F19C1C84CD6FFD16", "opc": "D25A3D0E6A1B6E8C7F0D2B4A9C8E7F61"},
     # an operator of another country, whose subscribers roam in the networks of A and B
     "c": {"name": "Operator C", "mcc": "999", "mnc": "70", "net": "10.30", "ue_net": "10.31", "ipx": 30,
-          "msisdn": "4477009000", "cs_msisdn": "4477009009", "ues": 4, "cs_users": 2,
+          "msisdn": "4477009000", "cs_msisdn": "4477009009", "ues": 4, "cs_users": 2, "bcc_users": 1,
           "ki": "8BAF473F2F8FD09487CCCBD7097C6862", "opc": "8E27B6AF0E692E750F32667A3B14605D"},
 }
 
@@ -49,6 +50,8 @@ IPX_NET = "10.250.0"
 # fixed-line numbers of the PSTN emulator (national numbering plan of the lab): prefix + two digits
 PSTN_PREFIX = "390510000"
 PSTN_USERS = 6
+# emergency numbers answered by the PSAP of the PSTN emulator (reached through the E-CSCF and the MGCF)
+EMERGENCY = ("112",)
 
 # Identifiers of the IMS network functions in the signalling flows of the dataset, as in Table I of the
 # SIP-Classifier paper (Iacobelli et al., IEEE TNSM 2026). Roles without one (5GC, RAN, UEs, databases,
@@ -104,6 +107,10 @@ ROLES = [
     Role("mrf", "idms", [("ims", 32, "MRF_IP")], "MRF: announcements and tones"),
     Role("gtw", "idms", [("ims", 33, "GTW_IP")], "GTW: BGCF and MGCF towards the PSTN"),
     Role("msc", "idms", [("ims", 34, "MSC_IP")], "MSC server: circuit-switched subscribers of the operator"),
+    Role("ecscf", "idms", [("ims", 36, "ECSCF_IP")], "E-CSCF: emergency sessions towards the PSAP"),
+    Role("bccas", "idms", [("ims", 35, "BCCAS_IP")], "BCCAS: conference focus (ad hoc conferences, TS 24.605)"),
+    Role("atcf", "idms", [("ims", 41, "ATCF_IP")],
+         "ATCF: access transfer control function of the roamers registered through this network (TS 24.237)"),
     Role("ibcf", "idms", [("ims", 40, "IBCF_IP"), ("ipx", "ipx+1", "IBCF_IPX_IP")],
          "IBCF: SIP border towards the other operators"),
 ]

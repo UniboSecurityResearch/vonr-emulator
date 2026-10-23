@@ -2,7 +2,8 @@
 """GTW of an operator: BGCF and MGCF towards the PSTN, a B2BUA (the PSTN side of the MGCF is the SIP of the PSTN
 emulator, in place of ISUP over the TDM network).
 
-  - from the IMS (the S-CSCF after the number analysis, or the MSC server): to the PSTN emulator for its numbers;
+  - from the IMS (the S-CSCF after the number analysis, the E-CSCF, the MSC server): to the PSTN emulator for its
+    numbers and for the PSAP (emergency numbers);
     the numbers of the other operators (calls of the CS subscribers) leave through the IBCF of this operator;
   - from the PSTN: to the I-CSCF of this network (its 5G subscribers and, through the I-CSCF, its CS
     subscribers), with a new IMS charging identifier and the identity of the caller (tel URI), as an MGCF does.
@@ -37,7 +38,7 @@ class Gtw(b2bua.B2bua):
                     ("P-Asserted-Identity", f"<tel:+{caller}>"), ("Supported", "100rel, precondition")]
             return self.connect(call, f"sip:{number}@{DOMAIN};user=phone", next_hop=ICSCF, headers=hdrs)
         kind, op = numbering.classify(number)
-        if kind == "pstn":
+        if kind == "pstn" or number in ENV.get("EMERGENCY_NUMBERS", "").split():
             return self.connect(call, f"sip:{number}@pstn.invalid;user=phone", next_hop=PSTN)
         if op and op != ENV["OP"]:
             return self.connect(call, f"sip:{number}@{numbering.operator_var(op, 'IMS_DOMAIN')};user=phone",

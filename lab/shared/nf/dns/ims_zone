@@ -34,6 +34,10 @@ bgcf                    1D IN A         GTW_IP
 mgcf                    1D IN A         GTW_IP
 msc                     1D IN A         MSC_IP
 ibcf                    1D IN A         IBCF_IP
+ecscf                   1D IN A         ECSCF_IP
+bccas                   1D IN A         BCCAS_IP
+conference              1D IN A         BCCAS_IP
+atcf                    1D IN A         ATCF_IP
 
 @ 1D IN NAPTR 100 10 "s" "SIP+D2T" "" _sip._tcp.IMS_DOMAIN.
 @ 1D IN NAPTR 100 10 "s" "SIP+D2U" "" _sip._udp.IMS_DOMAIN.
