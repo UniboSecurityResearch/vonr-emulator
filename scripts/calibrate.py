@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""calibrate.py: a profile of the generator calibrated on a reference corpus of signalling flows (e.g. the dataset of
+the SIP-Classifier paper), from aggregate statistics only; and the comparison of a run with the corpus of a profile.
+
+    ./scripts/calibrate.py --dataset PATH [--name sip-classifier] [--runs RUN,...] [--reg 0.05]
+    ./scripts/calibrate.py --compare RUN [--profile sip-classifier]
+
+PATH is a CSV with the columns "Signaling Flow" and "Class" (0 valid, 1 anomalous, 2 unknown), kept outside the
+repository. The script computes the share of the flows with each feature (imslab.features: network functions, first
+network function, messages, response codes to INVITE) among the valid and among the anomalous flows of the corpus,
+and the share of the anomalous flows. From the flows exported by the runs of the lab (lab/shared/runs/*/dataset/
+dialogs.csv, or the runs given) it measures the same features for the cells of the calls (variant, scope, group,
+setup) and for the anomalies, and finds the weights whose mixture is closest to the corpus:
+
+  - valid flows: the weights of the variants, scopes, groups and setups (each non-negative, summing to one) that
+    minimise the squared distance of the features, plus reg times the distance from the weights of the independent
+    profile (the catalogue), fitted in turn; a cell with too few flows is estimated from its variant and the main
+    effects of its scope, group and setup;
+  - anomalous flows: the weights of the anomalies and the scopes, groups and setups of the calls with an anomaly,
+    fitted in turn in the same way: the features of an anomaly are measured on its flows weighted by the fitted mix
+    of the variants, plus the main effects of the scope, group and setup of the call;
+  - the share of the calls with an anomaly: the share of the anomalous flows of the corpus over the share of the
+    planned anomalies that turned out visible.
+
+The profile, profiles/<name>.json, holds the weights, the share of anomalous calls, the features of the corpus and of
+the fitted mixture, and the share of the corpus flows that cross network functions the lab does not have; it never
+holds flows of the corpus.
+
+Before a calibration, measure every cell and anomaly: ./scripts/generate.py --uniform --anomalies 0 and
+./scripts/generate.py --uniform --anomalies 1, about a thousand calls each.
+"""
+import argparse
+import collections
+import csv
+import json
+import os
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUNS = os.path.join(ROOT, "lab", "shared", "runs")
+sys.path.insert(0, os.path.join(ROOT, "lab", "shared", "py"))
+from imslab import catalog, features  # noqa: E402
+
+MIN_SAMPLES = 3        # flows of a cell or of an anomaly for its own signature
+MIN_EFFECT = 8         # flows of a subset for a main effect (a scope, group or setup on a variant or an anomaly)
+DIMS = ("scopes", "groups", "setups")
+FIELD = {"scopes": "scope", "groups": "group", "setups": "setup"}
+# variants of the earlier catalogues that are now a setup of the basic call
+LEGACY = {"basic-no-precond": ("basic", "no-precondition"), "basic-no-100rel": ("basic", "no-100rel")}
+
+
+def project_simplex(v):
+    """Euclidean projection of v onto {w >= 0, sum w = 1}."""
+    u = sorted(v, reverse=True)
+    css, theta = 0.0, 0.0
+    for i, x in enumerate(u, 1):
+        css += x
+        t = (css - 1) / i
+        if x - t > 0:
+            theta = t
+    return [max(x - theta, 0.0) for x in v]
+
+
+def fit(cols, target, prior, reg, iters=3000, init=None):
+    """Weights on the simplex minimising |F w - target|^2 + reg |w - prior|^2 (F: one column per candidate),
+    by accelerated projected gradient."""
+    k = len(cols)
+    gram = [[sum(a * b for a, b in zip(cols[i], cols[j])) for j in range(k)] for i in range(k)]
+    lin = [sum(a * b for a, b in zip(cols[i], target)) for i in range(k)]
+    # step 1/L, L = 2 (largest eigenvalue of F^T F + reg) <= 2 (trace + reg)
+    step = 1.0 / max(2 * (sum(gram[i][i] for i in range(k)) + reg), 1e-12)
+    w = project_simplex(list(init or prior))
+    y, tk = list(w), 1.0
+    for _ in range(iters):
+        grad = [2 * (sum(gram[i][j] * y[j] for j in range(k)) - lin[i]) + 2 * reg * (y[i] - prior[i])
+                for i in range(k)]
+        nw = project_simplex([y[i] - step * grad[i] for i in range(k)])
+        nt = (1 + (1 + 4 * tk * tk) ** 0.5) / 2
+        y = [nw[i] + (tk - 1) / nt * (nw[i] - w[i]) for i in range(k)]
+        w, tk = nw, nt
+    return w
+
+
+def fit_factors(weights, priors, target, mixture, reg, rounds=10):
+    """Alternating fit of the factors of weights ({factor: {name: weight}}) for a mixture linear in each factor:
+    mixture(weights, fixed=(factor, name)) is the column of that name (the factor at that name only)."""
+    w = {f: dict(x) for f, x in weights.items()}
+    for _ in range(rounds):
+        for f in w:
+            names = list(w[f])
+            cols = [mixture(w, fixed=(f, x)) for x in names]
+            got = fit(cols, target, [priors[f][x] for x in names], reg, init=[w[f][x] for x in names])
+            w[f] = dict(zip(names, got))
+    return w
+
+
+def normalized(d):
+    tot = sum(d.values())
+    return {x: (v / tot if tot else 1 / len(d)) for x, v in d.items()}
+
+
+def vec(feat, ks):
+    return [feat[k] for k in ks]
+
+
+def mean_vec(flows, ks):
+    return vec(features.mean_features(flows)[0], ks)
+
+
+def add(a, b, scale=1.0):
+    return [x + scale * y for x, y in zip(a, b)]
+
+
+def corpus_features(path):
+    valid, anomalous = [], []
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            (valid if r.get("Class") == "0" else anomalous if r.get("Class") == "1" else []).append(r["Signaling Flow"])
+    other = sum(1 for fl in valid + anomalous if any(n in fl.replace(":", ",").split(",") for n in features.OTHER_NFS))
+    return valid, anomalous, other
+
+
+def load_runs(names):
+    """The rows of the dialogs of the runs planned with scopes and groups, each with the variant weights of its run
+    (_pv), and the anomalies planned in them."""
+    rows, planned, used = [], collections.Counter(), []
+    for name in names:
+        plan_p = os.path.join(RUNS, name, "plan.json")
+        dial_p = os.path.join(RUNS, name, "dataset", "dialogs.csv")
+        if not (os.path.exists(plan_p) and os.path.exists(dial_p)):
+            continue
+        plan = json.load(open(plan_p))
+        if "weights" not in plan:
+            continue
+        vw = collections.Counter()
+        for v, x in plan["weights"]["variants"].items():
+            vw[LEGACY.get(v, (v,))[0]] += x
+        pv = normalized(dict(vw))
+        used.append(name)
+        planned.update(c["anomaly"] for c in plan["calls"] if c.get("anomaly"))
+        for r in csv.DictReader(open(dial_p)):
+            r["_run"] = name
+            if not r.get("setup"):
+                r["variant"], r["setup"] = LEGACY.get(r["variant"], (r["variant"], "precondition"))
+            if r["variant"] in catalog.VARIANTS:
+                r["_pv"] = pv
+                rows.append(r)
+    return rows, planned, used
+
+
+class CellSignatures:
+    """Features of the valid flows of a cell (variant, scope, group, setup): its own flows, or (fewer than
+    MIN_SAMPLES) those of the variant plus the main effects of the scope, group and setup on the variant."""
+
+    def __init__(self, rows, ks):
+        self.ks = ks
+        by = collections.defaultdict(list)
+        for r in rows:
+            v = r["variant"]
+            by[(v, r["scope"], r["group"], r["setup"])].append(r["flow"])
+            by[(v,)].append(r["flow"])
+            for d in DIMS:
+                by[(v, d, r[FIELD[d]])].append(r["flow"])
+        self.count = {k: len(f) for k, f in by.items()}
+        # keys: (variant,), (variant, dimension, value) for the main effects, (variant, scope, group, setup)
+        self.mean = {k: mean_vec(f, ks) for k, f in by.items()
+                     if len(f) >= (MIN_EFFECT if len(k) == 3 else MIN_SAMPLES)}
+        self.cache, self.estimated = {}, set()
+
+    def has(self, v):
+        return (v,) in self.mean
+
+    def get(self, v, scope, group, setup):
+        key = (v, scope, group, setup)
+        if key not in self.cache:
+            if key in self.mean:
+                self.cache[key] = self.mean[key]
+            else:
+                self.estimated.add(key)
+                base = self.mean[(v,)]
+                out = list(base)
+                for d, x in zip(DIMS, (scope, group, setup)):
+                    if (v, d, x) in self.mean:
+                        out = add(out, add(self.mean[(v, d, x)], base, -1))
+                self.cache[key] = [min(1.0, max(0.0, x)) for x in out]
+        return self.cache[key]
+
+
+def valid_mixture(sig):
+    def mixture(w, fixed=None):
+        f_, name = fixed or (None, None)
+        sel = {f: ({name: 1.0} if f == f_ else w[f]) for f in w}
+        out = [0.0] * len(sig.ks)
+        for v, pv in sel["variants"].items():
+            for s, ps in sel["scopes"].items():
+                for g, pg in sel["groups"].items():
+                    for u, pu in sel["setups"].items():
+                        m = pv * ps * pg * pu
+                        if m:
+                            out = add(out, sig.get(v, *catalog.realize(v, s, g, u)), m)
+        return out
+    return mixture
+
+
+class AnomalySignatures:
+    """Features of the anomalous flows of each anomaly, weighted by the fitted mix of the variants with respect to the
+    variants of their runs (importance weights, with a floor so that every anomaly keeps its flows), and the main
+    effects of the scope, group and setup of the call on them. In a calibrated run the calls of an anomaly are those
+    of the variants, scopes, groups and setups it can hit (catalog.compatible, as the generator draws them)."""
+
+    def __init__(self, rows, wv, ks):
+        self.ks, self.wv, self.cache = ks, wv, {}
+        by = collections.defaultdict(list)
+        for r in rows:
+            by[r["anomaly"]].append(r)
+        weight = {id(r): wv.get(r["variant"], 0) / r["_pv"][r["variant"]] for r in rows if r["_pv"].get(r["variant"])}
+        floor = 0.02 * sum(weight.values()) / max(1, len(weight))
+        self.base, self.delta, self.count = {}, {}, {}
+        for a, rs in by.items():
+            self.count[a] = len(rs)
+            if len(rs) < MIN_SAMPLES:
+                continue
+            acc, tot = [0.0] * len(ks), 0.0
+            for r in rs:
+                x = weight.get(id(r), 0) + floor
+                acc = add(acc, vec(features.flow_features(r["flow"]), ks), x)
+                tot += x
+            self.base[a] = [x / tot for x in acc]
+            plain = mean_vec([r["flow"] for r in rs], ks)
+            for d in DIMS:
+                for val in catalog.DIMENSIONS[d]:
+                    sub = [r["flow"] for r in rs if r[FIELD[d]] == val]
+                    self.delta[(a, d, val)] = (add(mean_vec(sub, ks), plain, -1) if len(sub) >= MIN_EFFECT
+                                               else [0.0] * len(ks))
+
+    def effective(self, a, sel):
+        """Distribution of the scope, group and setup of the calls of anomaly a, for the dimensions drawn (sel)."""
+        key = (a,) + tuple(tuple(sorted(sel[d].items())) for d in DIMS)
+        if key not in self.cache:
+            acc, tot = {d: collections.Counter() for d in DIMS}, 0.0
+            for v, pv in self.wv.items():
+                if not pv or not catalog.compatible(a, v):
+                    continue
+                for s, ps in sel["scopes"].items():
+                    for g, pg in sel["groups"].items():
+                        for u, pu in sel["setups"].items():
+                            cell = catalog.realize(v, s, g, u)
+                            m = pv * ps * pg * pu
+                            if m and catalog.compatible(a, v, cell[0], cell[2]):
+                                for d, x in zip(DIMS, cell):
+                                    acc[d][x] += m
+                                tot += m
+            self.cache[key] = {d: {x: p / tot for x, p in acc[d].items()} for d in DIMS} if tot else None
+        return self.cache[key]
+
+    def mixture(self, w, fixed=None):
+        f_, name = fixed or (None, None)
+        sel = {f: ({name: 1.0} if f == f_ else w[f]) for f in w}
+        out = [0.0] * len(self.ks)
+        for a, pa in sel["anomalies"].items():
+            eff = self.effective(a, sel) if pa else None
+            if not eff:
+                continue
+            col = list(self.base[a])
+            for d in DIMS:
+                for val, p in eff[d].items():
+                    col = add(col, self.delta[(a, d, val)], p)
+            out = add(out, [min(1.0, max(0.0, x)) for x in col], pa)
+        return out
+
+
+def pct(d):
+    return {x: round(p * 100, 3) for x, p in d.items()}
+
+
+def distance(a, b):
+    return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+
+
+def table(ks, cols, heads):
+    print(f"{'feature':12}" + "".join(f"{h:>10}" for h in heads))
+    for i, k in enumerate(ks):
+        if any(c[i] for c in cols):
+            print(f"{k:12}" + "".join(f"{c[i]:10.3f}" for c in cols))
+
+
+def calibrate(args):
+    ks = features.keys()
+    valid, anomalous, other = corpus_features(args.dataset)
+    t_valid, t_anom = mean_vec(valid, ks), mean_vec(anomalous, ks)
+    share = len(anomalous) / max(1, len(valid) + len(anomalous))
+
+    names = args.runs.split(",") if args.runs else sorted(os.listdir(RUNS))
+    rows, planned, used = load_runs(names)
+    clean = [r for r in rows if r["class"] == "0" and not r["anomaly"]]
+    anom = [r for r in rows if r["class"] == "1" and r["anomaly"] in catalog.ANOMALIES]
+    sig = CellSignatures(clean, ks)
+    vnames = [v for v in catalog.VARIANTS if sig.has(v)]
+    if not vnames or not anom:
+        sys.exit("no signatures: run ./scripts/generate.py --uniform --anomalies 0 and --anomalies 1 first")
+
+    # valid flows: variants, scopes, groups, setups
+    priors = {"variants": normalized({v: catalog.VARIANTS[v]["w"] for v in vnames})}
+    priors.update({d: normalized(dict(catalog.DIMENSIONS[d])) for d in DIMS})
+    w = fit_factors(priors, priors, t_valid, valid_mixture(sig), args.reg)
+    mix_v = valid_mixture(sig)(w)
+
+    # anomalous flows: anomalies, and scopes, groups, setups of the calls with an anomaly (prior: those of the valid)
+    asig = AnomalySignatures(anom, w["variants"], ks)
+    anames = [a for a in catalog.ANOMALIES if a in asig.base]
+    apriors = {"anomalies": normalized({a: catalog.ANOMALIES[a]["w"] for a in anames})}
+    apriors.update({d: w[d] for d in DIMS})
+    wa = fit_factors(apriors, apriors, t_anom, asig.mixture, args.reg)
+    mix_a = asig.mixture(wa)
+    # share of the calls with an anomaly: an anomaly gives m anomalous flows per call (more than one when the legs
+    # are split) and leaves i valid flows (when it has no visible effect); a clean call gives one valid flow
+    flows_of = collections.Counter(r["anomaly"] for r in anom)
+    calls_of = collections.Counter(a for a, _run, _call in {(r["anomaly"], r["_run"], r["call"]) for r in anom})
+    ua = {a: p for a, p in wa["anomalies"].items() if planned[a]}
+    m = sum(p * flows_of[a] / planned[a] for a, p in ua.items())
+    i = sum(p * max(0.0, 1 - calls_of[a] / planned[a]) for a, p in ua.items())
+    den = m - share * (m + i) + share
+    fraction = min(1.0, max(0.0, share / den)) if den > 0 else share
+
+    profile = {
+        "name": args.name,
+        "description": f"weights calibrated on the aggregate features of {os.path.basename(args.dataset)} "
+                       f"({len(valid)} valid and {len(anomalous)} anomalous flows)",
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "variants": pct(w["variants"]), "anomalies": pct(wa["anomalies"]),
+        **{d: pct(w[d]) for d in DIMS},
+        "anomalous": {d: pct(wa[d]) for d in DIMS},
+        "anomaly_fraction": round(fraction, 4),
+        "corpus": {"valid": len(valid), "anomalous": len(anomalous), "anomalous_share": round(share, 4),
+                   "with_network_functions_not_in_the_lab": other},
+        "features": {k: {"corpus_valid": round(t_valid[i], 4), "lab_valid": round(mix_v[i], 4),
+                         "corpus_anomalous": round(t_anom[i], 4), "lab_anomalous": round(mix_a[i], 4)}
+                     for i, k in enumerate(ks)},
+        "error": {"valid": round(distance(mix_v, t_valid), 4), "anomalous": round(distance(mix_a, t_anom), 4)},
+        "signatures": {"runs": used, "valid_flows": len(clean), "anomalous_flows": len(anom),
+                       "estimated_cells": len(sig.estimated),
+                       "variants": {v: sig.count.get((v,), 0) for v in catalog.VARIANTS},
+                       "anomalies": {a: asig.count.get(a, 0) for a in catalog.ANOMALIES},
+                       "missing_variants": [v for v in catalog.VARIANTS if not sig.has(v)],
+                       "missing_anomalies": [a for a in catalog.ANOMALIES if a not in asig.base]},
+    }
+    os.makedirs(os.path.join(ROOT, "profiles"), exist_ok=True)
+    path = os.path.join(ROOT, "profiles", f"{args.name}.json")
+    with open(path, "w") as f:
+        json.dump(profile, f, indent=1)
+    print(f"corpus: {len(valid)} valid, {len(anomalous)} anomalous flows ({other} cross network functions not in "
+          f"the lab); signatures: runs {', '.join(used)}, {len(clean)} valid and {len(anom)} anomalous flows")
+    table(ks, [t_valid, mix_v, t_anom, mix_a], ["corpus 0", "lab 0", "corpus 1", "lab 1"])
+    print(f"distance: valid {profile['error']['valid']}, anomalous {profile['error']['anomalous']}")
+    for d in DIMS:
+        print(f"{d}: valid {profile[d]}, anomalous {profile['anomalous'][d]}")
+    print(f"calls with an anomaly: {profile['anomaly_fraction']}")
+    missing = profile["signatures"]["missing_variants"] + profile["signatures"]["missing_anomalies"]
+    if missing:
+        print(f"without signature (fewer than {MIN_SAMPLES} flows): {missing}")
+    print(f"-> {os.path.relpath(path, ROOT)}")
+
+
+def compare(args):
+    """The features of the flows of a run next to those of the corpus of a profile."""
+    prof = json.load(open(args.profile if os.path.exists(args.profile)
+                          else os.path.join(ROOT, "profiles", f"{args.profile}.json")))
+    rows = list(csv.DictReader(open(os.path.join(RUNS, args.compare, "dataset", "dialogs.csv"))))
+    ks = [k for k in features.keys() if k in prof["features"]]
+    run_v = mean_vec([r["flow"] for r in rows if r["class"] == "0"], ks)
+    run_a = mean_vec([r["flow"] for r in rows if r["class"] == "1"], ks)
+    c_v = [prof["features"][k]["corpus_valid"] for k in ks]
+    c_a = [prof["features"][k]["corpus_anomalous"] for k in ks]
+    labelled = sum(1 for r in rows if r["class"] in ("0", "1"))
+    share = sum(1 for r in rows if r["class"] == "1") / max(1, labelled)
+    table(ks, [c_v, run_v, c_a, run_a], ["corpus 0", "run 0", "corpus 1", "run 1"])
+    print(f"distance from the corpus of {prof['name']}: valid {distance(run_v, c_v):.4f}, anomalous "
+          f"{distance(run_a, c_a):.4f}; anomalous share {share:.3f} (corpus "
+          f"{prof['corpus'].get('anomalous_share', 0):.3f})")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dataset", help="CSV of the reference corpus (Signaling Flow, Class)")
+    ap.add_argument("--name", default="sip-classifier")
+    ap.add_argument("--runs", help="runs whose flows give the signatures (default: every exported run)")
+    ap.add_argument("--reg", type=float, default=0.05, help="pull towards the weights of the independent profile")
+    ap.add_argument("--compare", metavar="RUN", help="compare the flows of a run with the corpus of --profile")
+    ap.add_argument("--profile", default="sip-classifier")
+    args = ap.parse_args()
+    if args.compare:
+        compare(args)
+    elif args.dataset:
+        calibrate(args)
+    else:
+        ap.error("--dataset or --compare")
+
+
+if __name__ == "__main__":
+    main()

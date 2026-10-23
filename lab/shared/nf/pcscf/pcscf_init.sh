@@ -62,8 +62,8 @@ then
 		mysql -u root -h ${MYSQL_IP} -e "FLUSH PRIVILEGES;"
 	fi
 else
-	# 5G-MCPTT: persistent database (DB_PERSIST=1): the presence state of the previous run
-	# (reg-event subscriptions, presentity) is no longer valid, the usrloc contacts are in memory
+	# a database of an earlier start: its presence state (reg-event subscriptions, presentity) is no longer
+	# valid, the usrloc contacts are in memory
 	mysql -u root -h ${MYSQL_IP} opensips_pcscf -e "DELETE FROM active_watchers; DELETE FROM watchers; DELETE FROM presentity; DELETE FROM pua;" 2>/dev/null || true
 fi
 
@@ -76,19 +76,14 @@ sed -i 's|IBCF_IP|'$IBCF_IP'|g' /etc/opensips/opensips.cfg
 sed -i -e 's|ATCF_IP|'$ATCF_IP'|g' -e 's|ECSCF_IP|'$ECSCF_IP'|g' -e "s/EMERGENCY_RE/${EMERGENCY_NUMBERS// /|}/g" \
 	/etc/opensips/opensips.cfg
 sed -i 's|RTPENGINE_IP|'$RTPENGINE_IP'|g' /etc/opensips/opensips.cfg
-# 5G-MCPTT: SRTP between UE and RTPEngine in the MCPTT sessions towards the UE (shared.startup)
-# with MCPTT_AS_MODE=split the MCPTT voice is encrypted end-to-end by the clients (PCK, GMK): no SDES
-# offered by RTPEngine to the UEs in the MCPTT sessions, it remains only for the FreeSWITCH AS
-media_srtp=${MCPTT_MEDIA_SRTP:-1}
-[ "${MCPTT_AS_MODE:-split}" = "split" ] && media_srtp=0
-sed -i 's|= "MCPTT_MEDIA_SRTP";|= "'$media_srtp'";|g' /etc/opensips/opensips.cfg
+# the UE pool of this network as a regex prefix (10.11.0.0/24 -> ^10\\.11\\.0\\.): the UE side of the dialogs
+pool=${UE_IPV4_IMS%/*}
+pool=${pool%.*}.
+sed -i "s|UE_POOL_RE|${pool//./\\\\.}|g" /etc/opensips/opensips.cfg
 sed -i 's|MYSQL_IP|'$MYSQL_IP'|g' /etc/opensips/opensips.cfg
-# 5G-MCPTT: PCF address (N5) and notifUri of the AppSessions, previously hard-coded or
-# left as placeholders in the cfg. The OpenSIPS P-CSCF does not expose an HTTP server
-# for the N5 notifications: the URI only serves to make the request valid.
+# PCF address (N5) and notifUri of the AppSessions: the OpenSIPS P-CSCF does not expose an HTTP server for the
+# N5 notifications, the URI only makes the request valid
 sed -i 's|PCF_IP|'$PCF_IP'|g' /etc/opensips/opensips.cfg
-# 5G-MCPTT: 5QI 69 for the signalling of the MCPTT sessions (see shared.startup)
-sed -i 's|MCPTT_QOS_SIGNALLING|'${MCPTT_QOS_SIGNALLING:-0}'|g' /etc/opensips/opensips.cfg
 sed -i 's|N5_BIND_IP|'$PCSCF_IP'|g' /etc/opensips/opensips.cfg
 sed -i 's|N5_BIND_PORT|'${N5_BIND_PORT:-7777}'|g' /etc/opensips/opensips.cfg
 
@@ -105,7 +100,7 @@ sed -i 's|PCSCF_IP|'$PCSCF_IP'|g' /etc/opensips/freeDiameter.conf
 # Sync docker time
 #ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# 5G-MCPTT: IPsec SAs and policies of a previous instance (OpenSIPS restart in the same
+# IPsec SAs and policies of a previous instance (OpenSIPS restart in the same
 # device) no longer belong to any context: proto_ipsec would restart with a new list of
 # SPIs and might reuse one still present in the kernel, with the old key
 ip xfrm state flush

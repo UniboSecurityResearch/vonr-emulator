@@ -1,18 +1,72 @@
 # 5G-roaming
 
-Multi-operator 5G SA + IMS lab for Kathara that generates labelled SIP-IMS signalling: every operator has its own
-5G core (Open5GS), RAN (UERANSIM) and IMS core (OpenSIPS, PyHSS) with application servers, gateways and an IBCF;
-a traffic generator places calls between operators, the PSTN and circuit-switched subscribers, injects anomalies
-and exports the signalling flows seen in the IMS cores, with their labels, in the format of the SIP-Classifier
-dataset.
+[![CI](https://github.com/UniboSecurityResearch/5G-roaming/actions/workflows/ci.yml/badge.svg)](https://github.com/UniboSecurityResearch/5G-roaming/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-Work in progress: the documentation follows.
+A Kathara lab of three mobile operators with 5G SA cores, IMS cores and roaming subscribers, which generates labelled
+SIP-IMS signalling: calls between the operators, the PSTN and circuit-switched subscribers, with injected anomalies,
+captured in the IMS cores and exported as signalling flows in the format of the SIP-Classifier dataset [1].
+
+![Operators, inter-operator network and roaming](docs/img/topology.svg)
+
+- **Three operators** (two national, one foreign), each with an Open5GS 5G core, a UERANSIM RAN with its UEs and an IMS
+  core (OpenSIPS P/I/S-CSCF, PyHSS, RTPEngine), with application servers (MMTel, lawful interception, broadcast call
+  control, announcements, emergency), BGCF/MGCF and MSC server, and an IBCF with topology hiding on an
+  inter-operator network.
+- **Roaming**: subscribers of one operator on the RAN of another, registered to their home IMS through the visited
+  P-CSCF and ATCF (local breakout of the IMS traffic).
+- **Realistic sessions**: IMS-AKA registration, GSMA IR.92 calls with preconditions, PRACK and UPDATE, iFC chains with
+  DefaultHandling, communication diversion, barring, privacy, hold, PSTN and CS interworking, emergency calls.
+- **Generator**: 35 call variants with their scope (one operator, two operators, roaming), group and session setup
+  (with or without preconditions), and 32 anomalies (faults of network functions, of user equipments and of the
+  transport, incomplete captures), each call planned and reproducible from a seed.
+- **Dataset**: the flows of the sessions between the IMS network functions (the identifiers of the network functions
+  and messages of [1]), with labels (valid, anomalous, unknown) and metadata (variant, operators, roaming, anomaly).
+- **Two profiles**: weights independent of any corpus, or calibrated on the aggregate statistics of a reference corpus.
+
+## Quick start
+
+Requirements: Linux, Docker, [Kathara](https://www.kathara.org/), the images of the
+[5G-MCPTT](https://github.com/UniboSecurityResearch/5G-MCPTT) repository (`./images/build.sh` there) and about 4 GB of
+RAM for the 96 devices.
 
 ```bash
-python3 scripts/genlab.py                       # lab/lab.conf and the startups from lab/shared/py/topology.py
-kathara lstart -d lab --noterminals             # the images of the 5G-MCPTT repository must be on the machine
-./scripts/generate.py --calls 100 --rate 20     # a run: plan, captures, anomalies, dataset
+./5g-roaming start --wait                          # the lab, until every UE is registered
+./5g-roaming generate --calls 200 --rate 30        # a run: plan, captures, anomalies, dataset
+./5g-roaming runs                                  # the runs and their datasets
+./5g-roaming stop
 ```
 
-The dataset of a run is in `lab/shared/runs/<run>/dataset/`: `dataset.csv` (Signaling Flow, Class) and
-`dialogs.csv` (the flows with their metadata).
+The dataset of a run is in `lab/shared/runs/<run>/dataset/`: `dataset.csv` (`Signaling Flow,Class`) and `dialogs.csv`
+(the flows with their metadata). An example of a valid flow, a call between two subscribers of the same operator:
+
+```
+PCSCF,SCSCF,I:SCSCF,PCSCF,T:SCSCF,ASLI,I:ASLI,SCSCF,T:ASLI,SCSCF,I-500:SCSCF,ASLI,A:SCSCF,MTAS,I:MTAS,SCSCF,T:...
+```
+
+## Documentation
+
+[docs/](docs/README.md): [architecture](docs/architecture.md), [IMS signalling](docs/signalling.md),
+[generator and dataset](docs/dataset.md), [profiles and calibration](docs/calibration.md),
+[development](docs/development.md).
+
+## Limitations
+
+- The 5G access of the roamers is a subscription of the visited network: the roaming of the 5G core (SEPP, N32,
+  home-routed sessions) is not modelled yet.
+- The UEs register without IPsec sec-agree; the Gm interface is not part of the flows.
+- The circuit-switched access, the PSTN and the PSAP are emulated at the SIP level; `TSC`, `SLEVOOSP` and `LBIMP` of
+  [1] have no counterpart.
+- The timing is that of a lab on one machine; the flows carry no times.
+- A calibrated profile matches the composition of the reference corpus (network functions, entry points, messages,
+  outcomes), not its sequences: the flows remain those of the lab.
+
+## References
+
+[1] A. Iacobelli, G. Franceschelli, L. Rinieri, M. Musolesi, M. Prandini, F. Callegati, "SIP-Classifier: Unsupervised
+Classification of SIP-IMS Signaling With Transformer and Clustering", IEEE Transactions on Network and Service
+Management, vol. 23, pp. 6434-6449, 2026, doi:[10.1109/TNSM.2026.3715301](https://doi.org/10.1109/TNSM.2026.3715301).
+
+## License
+
+GPL-3.0-or-later ([LICENSE](LICENSE), [NOTICE](NOTICE)).

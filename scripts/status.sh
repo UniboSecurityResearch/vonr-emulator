@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# status.sh: state of the running lab - the processes of the network functions of every operator, the NG Setup of
+# the gNBs and the IMS registrations of the UEs and of the roamers (last result of each client).
+#   ./scripts/status.sh
+source "$(dirname "$0")/lib.sh"
+
+ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
+n=$(running_devices | wc -l)
+[[ $n -gt 0 ]] || die "the lab is not running (./5g-roaming start)"
+info "$n devices running"
+rc=0
+check() { # check <device> <description> <shell test>
+	if ksh "$1" "$3" > /dev/null 2>&1; then ok "$1: $2"; else ko "$1: $2"; rc=1; fi
+}
+for op in $ops; do
+	info "Operator ${op^^}"
+	for nf in nrf scp ausf udm udr pcf bsf nssf smf amf upf; do
+		check "${op}_$nf" "open5gs-${nf}d" "pgrep -f open5gs-${nf}d"
+	done
+	check "${op}_gnb" "NG Setup" "grep -q 'NG Setup procedure is successful' /var/log/nr-gnb.log"
+	for nf in pcscf icscf scscf; do check "${op}_$nf" "OpenSIPS" "pgrep -x opensips"; done
+	check "${op}_hss" "PyHSS" "pgrep -f hssService.py"
+	for nf in mtas asli mrf gtw msc ibcf ecscf bccas atcf; do
+		check "${op}_$nf" "$nf.py" "pgrep -f '^python3 -u /shared/py/nf/$nf.py'"
+	done
+	for dev in "${op}_ue" "${op}_roam"; do
+		running_devices | grep -qx "$dev" || continue
+		res=$(ksh "$dev" "python3 - <<'PY'
+import json
+last = {}
+for line in open('/var/log/$dev-events.jsonl'):
+    e = json.loads(line)
+    if e.get('kind') == 'register':
+        last[e['ue']] = e.get('code')
+print(sum(1 for c in last.values() if c == 200), len(last))
+PY" 2>/dev/null)
+		read -r good total <<< "${res:-0 0}"
+		if [[ $total -gt 0 && $good == "$total" ]]; then ok "$dev: $good/$total IMS clients registered"
+		else ko "$dev: $good/$total IMS clients registered"; rc=1; fi
+	done
+done
+check pstn "pstn.py" "pgrep -f '^python3 -u /shared/py/nf/pstn.py'"
+exit $rc

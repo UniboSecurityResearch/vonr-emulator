@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # restart-nf.sh: restarts network functions of the lab after a change of their code or configuration (development)
-#   ./scripts/restart-nf.sh [role...]   Python: ue mtas asli mrf gtw msc ibcf pstn (default: all of them);
+#   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf pstn (default: all of them);
 #                                      OpenSIPS: pcscf icscf scscf (configuration copied again from lab/shared/nf;
-#                                      a restarted S-CSCF or P-CSCF forgets the registrations: restart ue as well)
+#                                      a restarted S-CSCF or P-CSCF forgets the registrations: restart ue and roam
+#                                      as well)
 source "$(dirname "$0")/lib.sh"
 roles=("$@")
-((${#roles[@]})) || roles=(ue mtas asli mrf gtw msc ibcf pstn)
+((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf pstn)
 ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
 for r in "${roles[@]}"; do
 	prog=$r
-	[[ $r == ue ]] && prog=ue_agent
-	devs=$([[ $r == pstn ]] && echo pstn || for o in $ops; do echo "${o}_$r"; done)
+	[[ $r == ue || $r == roam ]] && prog=ue_agent
+	# the devices of the role that the lab has (e.g. <op>_roam only in the networks visited by roamers)
+	devs=$([[ $r == pstn ]] && echo pstn || for o in $ops; do
+		grep -q "^${o}_$r\[" "$LAB_DIR/lab.conf" && echo "${o}_$r"
+	done)
 	for d in $devs; do
 		case $r in
 			pcscf | icscf | scscf)

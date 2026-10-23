@@ -3,12 +3,15 @@
 circuit-switched networks, with injected anomalies - and its dataset.
 
     ./scripts/generate.py [--calls N] [--rate R] [--anomalies P] [--seed S] [--run NAME] [--plan-only]
-                          [--only VARIANT,...] [--only-anomalies ANOMALY,...]
+                          [--profile independent|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
 
 The plan (lab/shared/runs/<run>/plan.json) is built from the catalogue (lab/shared/py/imslab/catalog.py): every call
-is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) between lines chosen among the operators
-(also across operators), with its timing; a fraction P of the calls gets an anomaly of the catalogue (a fault of a
-network function, of a user equipment or of the transport). The generator writes the plans of the user agents
+is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) with a scope (one operator, two operators,
+a roaming party) and a group (a member of the BCC group or not), between lines chosen accordingly, with its timing; a
+fraction P of the calls gets an anomaly of the catalogue (a fault of a network function, of a user equipment or of
+the transport). The weights of the variants, scopes, groups and anomalies are those of a profile: "independent" (the
+catalogue, chosen without any reference corpus) or one calibrated on the aggregate statistics of a corpus
+(profiles/<name>.json, scripts/calibrate.py). The generator writes the plans of the user agents
 (plan/<device>.json), the MMTel services (control/mmtel.json), the faults of the network functions
 (control/faults.json) and the lawful interception targets (control/li_targets.json); then it starts the captures
 (scripts/capture.sh), publishes the run (control/run), applies the transport anomalies (netem) in their windows,
@@ -35,10 +38,11 @@ class Lines:
     """The lines of the lab (5G, CS and PSTN subscribers) and when they are busy."""
 
     def __init__(self):
-        self.lines = {}            # number -> {"kind", "op", "device"}
+        self.lines = {}            # number -> {"kind", "op", "device", "bcc", "roaming"}
         for op in t.OPERATORS:
-            for _i, _imsi, msisdn, _ip in t.subscribers(op):
-                self.lines[msisdn] = {"kind": "ims", "op": op, "device": f"{op}_ue"}
+            for i, _imsi, msisdn, _ip in t.subscribers(op):
+                self.lines[msisdn] = {"kind": "ims", "op": op, "device": f"{op}_ue",
+                                      "bcc": i <= t.OPERATORS[op]["bcc_users"]}
             for num in t.cs_subscribers(op):
                 self.lines[num] = {"kind": "cs", "op": op, "device": f"{op}_msc"}
         for num in t.pstn_numbers():
@@ -57,10 +61,49 @@ class Lines:
     def take(self, number, start, end):
         self.busy[number].append((start, end))
 
-    def pick(self, rnd, kind, op, start, end, exclude=()):
+    def pick(self, rnd, kind, op, start, end, exclude=(), roaming=None, bcc=None):
+        """A free line of the kind (and of the operator); roaming, bcc: True or False to require a roaming line or a
+        member of the BCC group, or the opposite."""
         cands = [n for n, line in self.lines.items() if line["kind"] == kind and (op is None or line["op"] == op)
+                 and (roaming is None or bool(line.get("roaming")) == roaming)
+                 and (bcc is None or bool(line.get("bcc")) == bcc)
                  and n not in exclude and self.free(n, start, end)]
         return rnd.choice(cands) if cands else None
+
+
+def pick_parties(rnd, lines, v, scope, group, span):
+    """Caller, callee and forwarding target (or None) of a call of the variant with the scope and the group (see
+    catalog.realize), free in the span; None when the lines are busy."""
+    ck, tk = v["kind"]
+    ops = list(t.OPERATORS)
+    sides = [side for side, k in (("caller", ck), ("callee", tk)) if k in ("ims", "conf")]
+    roam_side = rnd.choice(sides) if scope == "roaming" else None
+    bcc_side = rnd.choice([x for x in sides if x != roam_side]) if group == "bcc" else None
+    op_a = rnd.choice(ops)
+    op_b = rnd.choice([o for o in ops if o != op_a]) if scope == "inter" else op_a
+
+    def one(side, kind, op, exclude=()):
+        if kind in ("pstn", "psap"):
+            return lines.pick(rnd, kind, None, *span, exclude)
+        if kind == "cs":
+            return lines.pick(rnd, "cs", op, *span, exclude)
+        if side == roam_side:
+            return lines.pick(rnd, "ims", None, *span, exclude, roaming=True)
+        return lines.pick(rnd, "ims", op, *span, exclude, roaming=False,
+                          bcc=True if side == bcc_side else (False if group == "none" else None))
+
+    caller = one("caller", ck, op_a)
+    # conference: the "callee" is the participant that the focus invites (a 5G subscriber)
+    callee = one("callee", tk, op_b, exclude=(caller,)) if caller else None
+    if not callee:
+        return None
+    fwd = None
+    if any(x == "fwd" for x in v.get("svc", {}).values()):
+        fwd = lines.pick(rnd, "ims", op_b if scope == "local" else rnd.choice(ops), span[0], span[1] + 4,
+                         exclude=(caller, callee), roaming=False, bcc=False if group == "none" else None)
+        if not fwd:
+            return None
+    return caller, callee, fwd
 
 
 def rng_value(rnd, v):
@@ -69,18 +112,33 @@ def rng_value(rnd, v):
 
 def plan_calls(args, rnd, t0):
     lines = Lines()
-    ops = list(t.OPERATORS)
-    vnames = [v for v in catalog.VARIANTS if (v in args.only.split(",") if args.only else catalog.VARIANTS[v]["w"])]
+    wts = weights(args)
+    vw, aw = wts["variants"], wts["anomalies"]
+    vnames = [v for v in catalog.VARIANTS if (v in args.only.split(",") if args.only else vw[v] > 0)]
     # the variants named with --only count even with weight 0 (e.g. conference)
-    vweights = [catalog.VARIANTS[v]["w"] or 1 for v in vnames]
-    anames = [a for a in catalog.ANOMALIES if not args.only_anomalies or a in args.only_anomalies.split(",")]
+    vweights = [vw[v] or 1 for v in vnames]
+    # scopes, groups and setups of the calls without and with an anomaly
+    dims = {d: {x: w for x, w in wts[d].items() if w > 0} for d in catalog.DIMENSIONS}
+    adims = {d: {x: w for x, w in wts["anomalous"][d].items() if w > 0} for d in catalog.DIMENSIONS}
+    anames = [a for a in catalog.ANOMALIES if (a in args.only_anomalies.split(",") if args.only_anomalies
+                                               else aw[a] > 0)]
+    args.anomaly_weights = {a: aw[a] or 1 for a in anames}
+    # the weights actually used, in the plan (the calibration weighs the flows of a run by them)
+    args.weights_used = dict(dims, variants=dict(zip(vnames, vweights)), anomalies=args.anomaly_weights,
+                             anomalous=adims)
     calls, faults, mmtel, net = [], [], {}, []
     when = t0
     n = 0
     attempts = 0
+    draw, tries = None, 0
     while n < args.calls and attempts < args.calls * 50:
         attempts += 1
-        vname = rnd.choices(vnames, vweights)[0]
+        # the draw of a call waits for free lines (a few tries), so busy lines do not bias the mix
+        if draw is None or tries >= 20:
+            draw = draw_call(rnd, args, vnames, vweights, dims, adims, anames)
+            tries = 0
+        vname, aname, scope, group, setup = draw
+        tries += 1
         v = catalog.VARIANTS[vname]
         ring = rng_value(rnd, (1.0, 3.0))
         talk = rng_value(rnd, v.get("talk", (2.0, 6.0)))
@@ -89,20 +147,12 @@ def plan_calls(args, rnd, t0):
             dur = 14.0
         start, end = when, when + dur
         ck, tk = v["kind"]
-        op_a = rnd.choice(ops)
-        op_b = rnd.choice([o for o in ops if o != op_a]) if rnd.random() < v.get("xop", 0) else op_a
-        caller = lines.pick(rnd, ck, None if ck == "pstn" else op_a, start - 0.5, end + 2)
-        # conference: the "callee" is the participant that the focus invites (a 5G subscriber)
-        callee = lines.pick(rnd, "ims" if tk == "conf" else tk, None if tk in ("pstn", "psap") else op_b,
-                            start - 0.5, end + 2, exclude=(caller,))
-        fwd = None
-        if any(x == "fwd" for x in v.get("svc", {}).values()):
-            fwd = lines.pick(rnd, "ims", rnd.choice(ops), start - 0.5, end + 6, exclude=(caller, callee))
-            if not fwd:
-                callee = None
-        if not caller or not callee:
+        parties = pick_parties(rnd, lines, v, scope, group, (start - 0.5, end + 2))
+        if not parties:
             when += 0.5
             continue
+        draw = None
+        caller, callee, fwd = parties
         for num in (caller, callee) + ((fwd,) if fwd else ()):
             lines.take(num, start - 0.5, end + (6 if num == fwd else 2))
         n += 1
@@ -110,7 +160,9 @@ def plan_calls(args, rnd, t0):
         cl, tl = lines.lines[caller], lines.lines[callee]
         call = {"id": cid, "t": round(start, 3), "end": round(end, 3), "variant": vname, "caller": caller,
                 "callee": callee, "caller_kind": ck, "callee_kind": tk, "orig_op": cl["op"] or "pstn",
-                "term_op": tl["op"] or tk, "anomaly": "", "anomaly_nf": "", "forward_to": fwd,
+                "term_op": tl["op"] or tk, "scope": scope, "group": group, "setup": setup, "anomaly": "",
+                "anomaly_nf": "",
+                "forward_to": fwd,
                 "roaming": " ".join(f"{who}@{line['roaming']}" for who, line in (("caller", cl), ("callee", tl))
                                     if line.get("roaming"))}
         hangup = v.get("hangup", "caller")
@@ -120,6 +172,7 @@ def plan_calls(args, rnd, t0):
             ce["target"], ce["invite"] = "conference", callee
         for k, val in v.get("caller", {}).items():
             ce[k] = list(val) if k == "hold" else rng_value(rnd, val)
+        ce.update(catalog.CALLER_SETUP[setup])
         te = {"id": cid, "t": call["t"], "role": "callee", "line": callee, "from": caller if not ce.get(
             "anonymous") and tk != "conf" else "", "answer": "accept", "ring": ring, "talk": talk, "hangup": hangup,
               "device": tl["device"]}
@@ -137,63 +190,82 @@ def plan_calls(args, rnd, t0):
         if v.get("caller_svc"):
             mmtel.setdefault(caller, []).append(dict(v["caller_svc"], start=start - 0.5, end=end + 2))
         # anomaly
-        if rnd.random() < args.anomalies:
-            aname = pick_anomaly(rnd, anames, vname, call, ck, tk)
-            if aname:
-                a = catalog.ANOMALIES[aname]
-                call["anomaly"] = aname
-                if a["where"] == "nf":
-                    op = pick_op(rnd, a["role"], call, ck, tk)
-                    dev = f"{op}_{a['role']}"
-                    call["anomaly_nf"] = dev
-                    f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + 5,
-                             caller=caller if not ce.get("anonymous") else "", callee=callee)
-                    if a["role"] == "mtas":
-                        f["sescase"] = rnd.choice(["orig", "term"]) if vname not in catalog.ORIG_ONLY else "orig"
-                        if f["sescase"] == "term" and op != call["term_op"]:
-                            f["sescase"] = "orig"
-                    faults.append(f)
-                elif a["where"] == "ue":
-                    target = ce if a["side"] == "caller" else te
-                    target["ua_fault"] = a["ua_fault"]
-                    call["anomaly_nf"] = target["device"]
-                else:
-                    op = pick_op(rnd, a["role"], call, ck, tk)
-                    dev = f"{op}_{a['role']}"
-                    call["anomaly_nf"] = dev
-                    net.append({"call": cid, "device": dev, "netem": a["netem"], "start": start + 0.2,
-                                "end": start + min(dur, 6.0)})
+        if aname:
+            a = catalog.ANOMALIES[aname]
+            call["anomaly"] = aname
+            if a["where"] == "nf":
+                op = pick_op(rnd, a["role"], call, ck, tk)
+                dev = f"{op}_{a['role']}"
+                call["anomaly_nf"] = dev
+                f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + 5,
+                         caller=caller if not ce.get("anonymous") else "", callee=callee)
+                if a["role"] == "mtas":
+                    f["sescase"] = rnd.choice(["orig", "term"]) if vname not in catalog.ORIG_ONLY else "orig"
+                    if f["sescase"] == "term" and op != call["term_op"]:
+                        f["sescase"] = "orig"
+                faults.append(f)
+            elif a["where"] == "ue":
+                target = ce if a["side"] == "caller" else te
+                target["ua_fault"] = a["ua_fault"]
+                call["anomaly_nf"] = target["device"]
+            elif a["where"] == "capture":
+                call["anomaly_nf"] = "probe"
+            else:
+                op = pick_op(rnd, a["role"], call, ck, tk)
+                dev = f"{op}_{a['role']}"
+                call["anomaly_nf"] = dev
+                net.append({"call": cid, "device": dev, "netem": a["netem"], "start": start + 0.2,
+                            "end": start + min(dur, 6.0)})
         call["entries"] = entries
         calls.append(call)
         when += rnd.expovariate(args.rate / 60.0)
     return calls, faults, mmtel, net
 
 
-def pick_anomaly(rnd, anames, vname, call, ck, tk):
-    ok = []
-    for a in anames:
-        spec = catalog.ANOMALIES[a]
-        if spec.get("variants") and vname not in spec["variants"]:
-            continue
-        if spec.get("xop_only") and call["orig_op"] == call["term_op"]:
-            continue
-        role = spec.get("role")
-        if role in ("mtas", "asli", "pcscf", "scscf", "icscf") and ck != "ims" and tk != "ims":
-            continue
-        if role == "gtw" and "pstn" not in (ck, tk):
-            continue
-        if role == "msc" and "cs" not in (ck, tk):
-            continue
-        if spec["where"] == "ue" and ((spec["side"] == "caller" and ck != "ims") or
-                                      (spec["side"] == "callee" and tk != "ims")):
-            continue
-        if spec["where"] == "ue" and vname in catalog.ORIG_ONLY | {"busy", "decline", "unavailable", "cfb",
-                                                                    "acr-rejected", "baic", "cancel-ringing"}:
-            continue
-        ok.append(a)
-    if not ok:
-        return None
-    return rnd.choices(ok, [catalog.ANOMALIES[a]["w"] for a in ok])[0]
+def draw_call(rnd, args, vnames, vweights, dims, adims, anames):
+    """(variant, anomaly or None, scope, group, setup) of a call. A call with an anomaly draws the anomaly first, with
+    the weights of the profile, then a variant, scope, group and setup it can hit (catalog.compatible): the mix of
+    the anomalies of a run is the one of its profile."""
+    aname = None
+    if anames and rnd.random() < args.anomalies:
+        aname = rnd.choices(anames, [args.anomaly_weights[a] for a in anames])[0]
+    weight = dict(zip(vnames, vweights))
+    cands = [v for v in vnames if not aname or catalog.compatible(aname, v)]
+    if not cands:
+        aname, cands = None, vnames
+    src = adims if aname else dims
+    for _ in range(50):
+        vname = rnd.choices(cands, [weight[v] for v in cands])[0]
+        cell = catalog.realize(vname, *(rnd.choices(list(src[d]), list(src[d].values()))[0]
+                                        for d in ("scopes", "groups", "setups")))
+        if not aname or catalog.compatible(aname, vname, cell[0], cell[2]):
+            return (vname, aname) + cell
+    return (vname, None) + cell
+
+
+def weights(args):
+    """Weights of the variants, anomalies, scopes, groups and setups (those of the calls with an anomaly under
+    "anomalous"): the catalogue (independent profile), a calibrated profile (profiles/<name>.json,
+    scripts/calibrate.py) or the same weight for all (--uniform, to measure them)."""
+    w = {"variants": {v: x["w"] for v, x in catalog.VARIANTS.items()},
+         "anomalies": {a: x["w"] for a, x in catalog.ANOMALIES.items()}}
+    w.update({d: dict(values) for d, values in catalog.DIMENSIONS.items()})
+    if args.uniform:
+        w = {k: {x: 1 for x in values} for k, values in w.items()}
+    elif args.profile and args.profile != "independent":
+        prof = load_profile(args.profile)
+        for k, values in w.items():
+            w[k] = {x: prof.get(k, values).get(x, 0) for x in values}
+        anomalous = prof.get("anomalous", {})
+        w["anomalous"] = {d: {x: anomalous.get(d, w[d]).get(x, 0) for x in w[d]} for d in catalog.DIMENSIONS}
+    w.setdefault("anomalous", {d: dict(w[d]) for d in catalog.DIMENSIONS})
+    return w
+
+
+def load_profile(name):
+    path = name if os.path.exists(name) else os.path.join(ROOT, "profiles", f"{name}.json")
+    with open(path) as f:
+        return json.load(f)
 
 
 def pick_op(rnd, role, call, ck, tk):
@@ -235,7 +307,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--calls", type=int, default=100)
     ap.add_argument("--rate", type=float, default=20.0, help="calls per minute (Poisson arrivals)")
-    ap.add_argument("--anomalies", type=float, default=0.3, help="fraction of calls with an anomaly")
+    ap.add_argument("--anomalies", type=float, default=None,
+                    help="fraction of calls with an anomaly (default 0.3, or the one of the profile)")
+    ap.add_argument("--profile", default="independent",
+                    help="weights of the variants and anomalies: independent (the catalogue, default) or a calibrated "
+                         "profile of profiles/ (scripts/calibrate.py), e.g. sip-classifier")
+    ap.add_argument("--uniform", action="store_true", help="every variant and anomaly with the same weight")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--run", default=None)
     ap.add_argument("--li-targets", type=int, default=1, help="lawful interception targets per operator")
@@ -244,6 +321,9 @@ def main():
     ap.add_argument("--plan-only", action="store_true", help="write the plan and stop")
     ap.add_argument("--no-export", action="store_true")
     args = ap.parse_args()
+    if args.anomalies is None:
+        prof = load_profile(args.profile) if args.profile != "independent" and not args.uniform else {}
+        args.anomalies = prof.get("anomaly_fraction", 0.3)
     seed = args.seed if args.seed is not None else random.randrange(1 << 30)
     rnd = random.Random(seed)
     run = args.run or time.strftime("run-%Y%m%d-%H%M%S")
@@ -262,7 +342,9 @@ def main():
             per_dev.setdefault(e.pop("device"), []).append(e)
     for dev, entries in per_dev.items():
         write_json(os.path.join(run_dir, "plan", f"{dev}.json"), entries)
-    meta = {"run": run, "seed": seed, "created": time.time(), "t0": t0, "args": vars(args), "calls": calls,
+    meta = {"run": run, "seed": seed, "created": time.time(), "t0": t0,
+            "args": {k: x for k, x in vars(args).items() if k not in ("weights_used", "anomaly_weights")},
+            "weights": args.weights_used, "calls": calls,
             "faults": faults, "netem": net, "mmtel": mmtel, "li_targets": li,
             "operators": {op: {"name": o["name"], "plmn": f"{o['mcc']}/{o['mnc']}", "domain": t.ims_domain(op)}
                           for op, o in t.OPERATORS.items()}}

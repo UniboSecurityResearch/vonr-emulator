@@ -8,7 +8,8 @@ Reads lab/shared/runs/<run>/pcap/*.pcap (scripts/capture.sh), the events of the 
 to lab/shared/runs/<run>/dataset/ (or DIR):
   dataset.csv   Signaling Flow,Class - the format of the SIP-Classifier dataset (0 valid, 1 anomalous, 2 unknown)
   dialogs.csv   one row per flow: the flow and its metadata (plan call, variant, operators of the caller and of
-                the callee, roaming, injected anomaly and the network function it hit, Call-IDs, ICIDs, times)
+                the callee, roaming, scope, group and setup of the call, injected anomaly and the network function
+                it hit, Call-IDs, ICIDs, times)
 Labels: a flow is anomalous (1) when an anomaly of the plan concerns its call (a fault applied by a network
 function or a user equipment, or a transport anomaly in whose window the flow crosses the affected network function)
 and the anomaly is visible: the caller did not get the final response of its variant, or the flow is not one of
@@ -23,6 +24,7 @@ import csv
 import glob
 import json
 import os
+import random
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +45,32 @@ def events(run_dir):
     return out
 
 
+def row(part, g, c, cid, anomaly, anomaly_nf, applied, final):
+    """The row of dialogs.csv of a flow (part: its steps) of the session g of the plan call c."""
+    return {
+        "flow": flows.flow_string(part),
+        "call": cid,
+        "variant": c.get("variant", ""),
+        "orig_op": c.get("orig_op", ""),
+        "term_op": c.get("term_op", ""),
+        "roaming": c.get("roaming", ""),
+        "scope": c.get("scope", ""),
+        "group": c.get("group", ""),
+        "setup": c.get("setup", ""),
+        "anomaly": anomaly or "",
+        "anomaly_nf": anomaly_nf if anomaly else "",
+        "faults_applied": len(applied),
+        "final": final.get(cid, ""),
+        "expected": catalog.EXPECT.get(c.get("variant"), 200) if c else "",
+        "operators": "+".join(sorted({x for st in part for x in (st[4], st[5]) if x})),
+        "start": round(part[0][0], 6),
+        "duration": round(part[-1][0] - part[0][0], 6),
+        "length": len(part),
+        "call_ids": " ".join(sorted({st[6] for st in part})),
+        "icids": " ".join(sorted(g["icids"])),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
@@ -60,12 +88,12 @@ def main():
     links = [(e.get("leg_a"), e.get("leg_b")) for e in evs if e.get("kind") == "callmap"]
     result = flows.build(msgs, topology.nf_map(), links)
 
-    plan, netem = {}, []
+    plan, netem, seed = {}, [], 0
     plan_path = os.path.join(run_dir, "plan.json")
     if os.path.exists(plan_path):
         meta = json.load(open(plan_path))
         plan = {c["id"]: c for c in meta.get("calls", [])}
-        netem = meta.get("netem", [])
+        netem, seed = meta.get("netem", []), meta.get("seed", 0)
     call_of = {}                      # Call-ID -> plan call id
     final = {}                        # plan call id -> final response of the caller
     for e in evs:
@@ -86,7 +114,7 @@ def main():
 
     rows = []
     for g in result:
-        ids = {call_of[c] for c in g["call_ids"] if c in call_of}
+        ids = {call_of[c] for c in g["all_call_ids"] if c in call_of}
         cid = sorted(ids)[0] if ids else ""
         c = plan.get(cid, {})
         applied = [f for k in list(g["call_ids"]) + ["icid:" + i for i in g["icids"]] for f in faults.get(k, [])]
@@ -105,25 +133,11 @@ def main():
                     anomaly = "exposed:" + plan.get(w["call"], {}).get("anomaly", "netem")
                     anomaly_nf = w["device"]
                     break
-        rows.append({
-            "flow": flows.flow_string(steps),
-            "call": cid,
-            "variant": c.get("variant", ""),
-            "orig_op": c.get("orig_op", ""),
-            "term_op": c.get("term_op", ""),
-            "roaming": c.get("roaming", ""),
-            "anomaly": anomaly or "",
-            "anomaly_nf": anomaly_nf if anomaly else "",
-            "faults_applied": len(applied),
-            "final": final.get(cid, ""),
-            "expected": catalog.EXPECT.get(c.get("variant"), 200) if c else "",
-            "operators": "+".join(sorted({x for st in steps for x in (st[4], st[5]) if x})),
-            "start": round(steps[0][0], 6),
-            "duration": round(steps[-1][0] - steps[0][0], 6),
-            "length": len(steps),
-            "call_ids": " ".join(sorted(g["call_ids"])),
-            "icids": " ".join(sorted(g["icids"])),
-        })
+        capture = catalog.ANOMALIES.get(anomaly, {}).get("capture")
+        # an anomaly of the capture: the parts of the session that the probe sees (reproducible from the seed)
+        parts = flows.degrade(steps, capture, random.Random(f"{seed}:{cid}:{g['key']}")) if capture else [steps]
+        for part in parts:
+            rows.append(row(part, g, c, cid, anomaly, anomaly_nf, applied, final))
 
     # labels: the flows of the clean calls of the same variant between the same operators are the reference, those
     # of this run and of the other runs already exported (--no-history: only this run)
@@ -141,7 +155,9 @@ def main():
     for r in rows:
         outcome_ok = r["final"] == r["expected"]
         key = (r["variant"], r["orig_op"], r["term_op"])
-        if r["anomaly"]:
+        if catalog.ANOMALIES.get(r["anomaly"], {}).get("where") == "capture":
+            r["class"] = 1
+        elif r["anomaly"]:
             visible = not outcome_ok or (r["flow"] not in clean[key])
             r["class"] = 1 if visible else (2 if args.strict else 0)
         else:
@@ -152,7 +168,8 @@ def main():
         w.writerow(["Signaling Flow", "Class"])
         for r in rows:
             w.writerow([r["flow"], r["class"]])
-    cols = ["call", "class", "variant", "orig_op", "term_op", "roaming", "anomaly", "anomaly_nf", "faults_applied",
+    cols = ["call", "class", "variant", "orig_op", "term_op", "roaming", "scope", "group", "setup", "anomaly",
+            "anomaly_nf", "faults_applied",
             "final", "expected", "operators", "start", "duration", "length", "call_ids", "icids", "flow"]
     with open(os.path.join(out_dir, "dialogs.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

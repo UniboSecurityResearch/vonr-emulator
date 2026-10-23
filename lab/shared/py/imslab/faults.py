@@ -81,9 +81,9 @@ class Faults:
         self.log.write("fault", fault=f.get("id"), type=f.get("type"), call_id=msg.call_id, icid=msg.icid,
                        method=msg.method, code=msg.code or None, **kw)
 
-    def apply_request(self, app, req, stx):
+    def apply_request(self, app, req, stx, types=("reply", "drop", "delay")):
         """Faults on a new initial INVITE: True if the fault took the request (no normal processing)."""
-        f = self.active(req, ("reply", "drop", "delay"))
+        f = self.active(req, types)
         if not f:
             return False
         self.note(f, req)

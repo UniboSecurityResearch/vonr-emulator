@@ -13,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, "/shared/py")
-from imslab import numbering, plan, runlog, sip as s, ua  # noqa: E402
+from imslab import faults, numbering, plan, runlog, sip as s, ua  # noqa: E402
 
 ENV = os.environ
 DOMAIN = ENV["IMS_DOMAIN"]
@@ -40,6 +40,8 @@ def main():
     log = runlog.Log(device)
     loop = s.Loop()
     ep = Msc(loop, ENV["MSC_IP"], 5060, log, name="msc", rtp_base=40000)
+    # faults of the MSC server (anomaly msc-500): replies to the incoming calls of its subscribers
+    ep.faults = faults.Faults(device, log)
     for i in range(1, int(ENV.get("CS_USERS", "0")) + 1):
         num = f"{ENV['CS_MSISDN_PREFIX']}{i:02d}"
         ep.add_line(ua.Line(ep, num, f"sip:{num}@msc.{DOMAIN}", DOMAIN))

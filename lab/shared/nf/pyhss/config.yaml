@@ -64,9 +64,9 @@ hss:
   scscf_pool:
     - 'sip:scscf.IMS_DOMAIN:6060'
 
-  # 5G-MCPTT: public service identities hosted by an AS, answered in the LIA with the AS in Server-Name
+  # public service identities hosted by an AS, answered in the LIA with the AS in Server-Name
   # (pyhss-psi-lir.patch): {identity: <SIP URI>, as: <SIP URI>} or {wildcard: <regex>, as: <SIP URI>}.
-  # pyhss_init.sh writes the PSIs of the MC servers of the MC systems hosted by this IMS network
+  # pyhss_init.sh writes the PSIs of the application servers of the operator (HSS_PSIS: the conference factory)
   psi: PSI_TABLE
 
   roaming:

@@ -28,7 +28,7 @@ pcf:
       server:
         - address: PCF_IP
           port: 9091
-    # 5G-MCPTT: qosReference (N5, TS 29.514) -> 5QI mapping for the AppSessions
+    # qosReference (N5, TS 29.514) -> 5QI mapping for the AppSessions
     # created by the P-CSCF. Without this section the PCF answers 403 to every request
     # with a qosReference and does not create the dedicated QoS flows.
     qos_profiles:
@@ -38,11 +38,3 @@ pcf:
         qos_index: 5
       - reference: "qosVoNR"                # value used by the original docker_open5gs P-CSCF
         qos_index: 1
-      - reference: "mcptt-voice"            # MCPTT: mission critical voice
-        qos_index: 65
-      - reference: "mc-signalling"          # MCPTT: mission critical signalling
-        qos_index: 69
-      - reference: "mcvideo-video"          # MCVideo: video of the call (mission critical video, GBR)
-        qos_index: 67
-      - reference: "mcdata"                 # MCData: media plane of the data sessions (non-GBR)
-        qos_index: 70

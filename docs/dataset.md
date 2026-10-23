@@ -1,0 +1,108 @@
+# Generator and dataset
+
+[Documentation](README.md) › Generator and dataset
+
+## A run
+
+```bash
+./5g-roaming generate --calls 500 --rate 30              # independent profile, 30% of the calls with an anomaly
+./5g-roaming generate --calls 500 --profile sip-classifier  # weights calibrated on a reference corpus
+```
+
+[`scripts/generate.py`](../scripts/generate.py) plans the calls, writes the plans of the user agents and the
+configuration of the services and of the faults, starts the captures, publishes the run, applies the transport
+anomalies in their windows, waits for the last call and exports the dataset. Options:
+
+| Option | Meaning |
+|---|---|
+| `--calls N`, `--rate R` | number of calls, arrivals per minute (Poisson) |
+| `--anomalies P` | share of the calls with an anomaly (default 0.3, or the one of the profile) |
+| `--profile NAME` | `independent` (the catalogue, default) or a calibrated profile of `profiles/` |
+| `--uniform` | every variant, scope, group, setup and anomaly with the same weight (to measure their signatures) |
+| `--only V,...`, `--only-anomalies A,...` | only these variants or anomalies |
+| `--seed S`, `--run NAME`, `--plan-only`, `--li-targets N` | reproducibility, name, plan without running it, lawful interception targets |
+
+A line (a 5G, CS or PSTN subscriber) takes part in one call at a time; the services of a call (e.g. the forwarding of
+the callee) are active only while its lines are reserved for it. A call with an anomaly draws the anomaly first, then
+a variant, scope, group and setup that the anomaly can hit (a fault of the GTW needs a call towards the PSTN, a fault
+of the IBCF a call between operators or of a roamer, a lost PRACK a call with reliable provisional responses...): the
+anomalies of a run follow the weights of its profile.
+
+## Variants
+
+The catalogue is [`lab/shared/py/imslab/catalog.py`](../lab/shared/py/imslab/catalog.py). Every variant has a weight in
+the independent profile and the expected final response of the caller:
+
+| Group | Variants |
+|---|---|
+| Basic calls | `basic`, `callee-hangup` |
+| Unsuccessful | `busy` (486), `decline` (603), `cancel-ringing` (487), `unavailable` (480) |
+| Services | `cfu`, `cfb`, `cfnr`, `hold-resume`, `dtmf`, `session-refresh`, `oir`, `acr-rejected` (433), `baoc` (403), `baoc-announcement`, `baic` (603) |
+| Other networks | `to-pstn`, `from-pstn`, `to-cs`, `from-cs`, `cs-to-pstn`, `pstn-to-cs`, `emergency` |
+| Off-net behaviours | `to-pstn-` and `from-pstn-` followed by `busy`, `decline`, `cancel-ringing`, `unavailable`, `callee-hangup`: the same behaviours on the calls through the MGCF |
+| Not in the default mix | `conference` |
+
+Every call also has a **scope**, a **group** and a **setup**, drawn independently of the variant (with the weights of
+the profile, which may give the calls with an anomaly weights of their own) and kept when the variant allows them:
+
+| Dimension | Values |
+|---|---|
+| Scope | `local` (subscribers of one operator in its network, or the PSTN), `inter` (subscribers of two operators, through the IBCFs), `roaming` (a 5G party in a visited network: visited P-CSCF and ATCF, IBCFs) |
+| Group | `bcc` (a 5G party is a member of the group of the broadcast call control service: the BCCAS in the iFC chain), `none` |
+| Setup | how the caller sets up the session: `precondition` (GSMA IR.92: 183, PRACK and UPDATE before the 180), `no-precondition` (reliable provisional responses, PRACK, without preconditions), `no-100rel` (neither) |
+
+The same variant gives different flows when it crosses one, two or three networks, when the BCCAS is in its chain or
+when the session is set up with or without preconditions.
+
+## Anomalies
+
+The anomalies follow the causes of anomalous signalling of the SIP-Classifier paper: malfunctions of IMS components,
+misconfigurations of network functions, transient failures, issues of the lower layers.
+
+| Kind | Anomalies |
+|---|---|
+| Network functions (`faults.json`) | `mtas-500`, `mtas-503`, `mtas-no-answer`, `mtas-slow`, `mtas-lost-ack`, `mtas-lost-bye`, `asli-no-answer`, `asli-wrong-code`, `gtw-503`, `gtw-no-answer`, `msc-500`, `ibcf-403`, `ibcf-no-answer` |
+| User equipment (plan) | `ue-no-ack`, `ue-no-prack`, `ue-wrong-rack`, `ue-no-update`, `ue-double-bye`, `ue-bye-before-ack`, `ue-malformed-sdp`, `ue-cancel-race`, `ue-no-bye-answer`, `ue-no-prack-answer` |
+| Transport (netem) | `scscf-loss`, `icscf-delay`, `pcscf-loss`, `ibcf-loss` |
+| Capture (exporter) | `capture-split`, `capture-one-way`, `capture-split-one-way`, `capture-cut-end`, `capture-cut-start` |
+
+A fault of a network function applies only to the call it is meant for (caller, callee, time window and, for the MTAS,
+the originating or terminating case); a transport anomaly applies to everything the network function sends in its
+window, so the other calls that cross it in that window are marked as exposed.
+
+The anomalies of the capture are the lower-layer issues of the probes that collect the signalling of an operational
+network: the network behaves correctly, but the flow of the session is incomplete. The exporter applies them to the
+flows of the call ([`imslab/flows.py`](../lab/shared/py/imslab/flows.py), reproducible from the seed of the run):
+`split`, the legs of the B2BUAs (the application servers change the Call-ID) are not correlated and every leg becomes a
+flow; `one-way`, the messages of one direction of one link are missing; `cut-end` and `cut-start`, the session crosses
+the end or the start of the capture and the flow keeps only its first or its last messages. Their flows are always
+anomalous.
+
+## Dataset
+
+`lab/shared/runs/<run>/` holds the plan (`plan.json`, `plan/<device>.json`), the events of the devices (`events/`), the
+captures of the IMS network functions (`pcap/`, each message captured once, at its sender) and the dataset:
+
+- `dataset/dataset.csv`: `Signaling Flow,Class`, the format of the SIP-Classifier dataset;
+- `dataset/dialogs.csv`: the same flows with their metadata (plan call, variant, operators of the caller and of the
+  callee, roaming, scope, group and setup, anomaly and affected network function, faults applied, final and expected
+  response, length, Call-IDs, IMS charging identifiers).
+
+A flow is the sequence of the messages of one session between the network functions, in time order:
+`<sending NF>,<receiving NF>,<message ID>[-<code>]` joined by `:`. The message identifiers are those of Table II of the
+paper: the requests by method (`I` INVITE, `A` ACK, `B` BYE, `C` CANCEL, `P` PRACK, `U` UPDATE, `H` INFO, `F` REFER,
+`N` NOTIFY, `E` SUBSCRIBE), the provisional responses 100, 180, 181, 182, 183 as `T`, `R`, `W`, `Q`, `S`, the other
+responses as the identifier of their method followed by the code (`I-200`, `P-200`, `I-487`...). The legs of a session
+(the B2BUAs change the Call-ID) are put together with the IMS charging identifier and the call maps of the application
+servers.
+
+### Labels
+
+| Class | Meaning |
+|---|---|
+| 0 valid | no anomaly concerns the call, and it ended as its variant expects |
+| 1 anomalous | an anomaly concerns the call (applied fault, equipment fault, transport window) and is visible: the final response is not the expected one, or the flow is not one of the flows of the clean calls of the same variant between the same operators (of this run and of the earlier ones); every flow of an anomaly of the capture |
+| 2 unknown | a clean call that did not end as expected (something the generator did not inject happened to it); with `export.py --strict`, also an anomaly without a visible effect |
+
+An anomaly without a visible effect (e.g. a delay that changes no message) gives a flow equal to a valid one: it is
+labelled valid unless `--strict`.

@@ -600,6 +600,7 @@ class Endpoint:
         self.by_branch = {}          # branch of the INVITE received -> call
         self.rtp_next = rtp_base
         self.rtp_base = rtp_base
+        self.faults = None           # imslab.faults.Faults of a network function with lines (the MSC server)
 
     def next_port(self):
         p = self.rtp_next
@@ -670,6 +671,8 @@ class Endpoint:
         if req.method == "ACK":
             return
         if req.method == "INVITE":
+            if self.faults and self.faults.apply_request(self, req, stx, types=("reply", "drop")):
+                return
             line = self.line_for(req)
             if not line:
                 return self.stack.reply(stx, req.response(404))

@@ -52,8 +52,9 @@ def build(messages, nf_of, links=()):
     messages: [(time, src ip, dst ip, transport, bytes)] in time order (imslab.pcap.sip_messages)
     nf_of:    ip -> (operator, role, NF identifier or None) (topology.nf_map())
     links:    pairs of Call-IDs of the same session (call maps of the B2BUAs)
-    Returns [{"key", "call_ids", "steps": [(time, src NF, dst NF, message id, src op, dst op)], "icids"}],
-    one per session that contains an INVITE between network functions."""
+    Returns [{"key", "call_ids", "steps": [(time, src NF, dst NF, message id, src op, dst op, Call-ID)], "icids",
+    "all_call_ids"}], one per session that contains an INVITE between network functions (all_call_ids: also the
+    Call-IDs of its legs towards the UEs, the PSTN and the CS lines)."""
     uf = UnionFind()
     parsed = []
     for t, src, dst, _proto, data in messages:
@@ -88,17 +89,52 @@ def build(messages, nf_of, links=()):
             g["icids"].add(msg.icid)
         if msg.is_request and msg.method == "INVITE":
             g["has_invite"] = True
-        g["steps"].append((t, a[2], b[2], mid, a[0], b[0]))
+        g["steps"].append((t, a[2], b[2], mid, a[0], b[0], msg.call_id))
+    members = {}
+    for x in list(uf.parent):
+        if not x.startswith("icid:"):
+            members.setdefault(uf.find(x), set()).add(x)
     out = []
     for key, g in groups.items():
         if not g["has_invite"]:
             continue
         g["steps"].sort(key=lambda x: x[0])
         g["key"] = key
+        g["all_call_ids"] = members.get(key, set()) | g["call_ids"]
         out.append(g)
     out.sort(key=lambda g: g["steps"][0][0])
     return out
 
 
 def flow_string(steps):
-    return ":".join(f"{src},{dst},{mid}" for _t, src, dst, mid, _a, _b in steps)
+    return ":".join(f"{st[1]},{st[2]},{st[3]}" for st in steps)
+
+
+def degrade(steps, capture, rnd):
+    """The flows that a probe gives of a session it does not see entirely (the anomalies of the capture of the
+    catalogue): split, the legs of the B2BUAs (Call-IDs) are not correlated, one flow per leg; one_way, the messages
+    of one direction of one link are not seen; cut, the probe sees only a part of the session: "end" its first
+    messages (the session crosses the end of the capture), "start" the messages from a later INVITE on (the probe
+    picks the session up at a later hop), "window" a few messages from a later INVITE. Returns the lists of steps
+    that are left with an INVITE (the flows of flows.build), in time order."""
+    parts = [list(steps)]
+    if capture.get("split"):
+        legs = {}
+        for st in steps:
+            legs.setdefault(st[6], []).append(st)
+        parts = sorted(legs.values(), key=lambda p: p[0][0])
+    if capture.get("one_way"):
+        link = rnd.choice(sorted({(st[1], st[2]) for st in steps}))
+        parts = [[st for st in p if (st[1], st[2]) != link] for p in parts]
+    if capture.get("cut"):
+        cut = []
+        for p in parts:
+            later = [i for i, st in enumerate(p) if i and st[3] == "I"]
+            k = rnd.randint(1, max(1, len(p) // 2))
+            if capture["cut"] == "end" or not later:
+                cut.append(p[:k] if len(p) > 1 else p)
+            else:
+                i = rnd.choice(later)
+                cut.append(p[i:] if capture["cut"] == "start" else p[i:i + rnd.randint(2, 12)])
+        parts = cut
+    return [p for p in parts if any(st[3] == "I" for st in p)]
