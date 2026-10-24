@@ -120,3 +120,16 @@ def test_calibration_fit():
     # two candidates with disjoint features: the mixture reproduces the target
     got = calibrate.fit([[1, 0], [0, 1]], [0.3, 0.7], [0.5, 0.5], 0.0, iters=3000)
     assert abs(got[0] - 0.3) < 1e-3 and abs(got[1] - 0.7) < 1e-3
+
+
+def test_current_run_tells_apart_runs_with_the_same_name(tmp_path, monkeypatch):
+    import os
+    from imslab import runlog
+    monkeypatch.setattr(runlog, "CONTROL", str(tmp_path))
+    assert runlog.current_run() == ("", None)
+    (tmp_path / "run").write_text("r1")
+    first = runlog.current_run()
+    (tmp_path / "run").write_text("r1")
+    os.utime(tmp_path / "run", ns=(first[1] + 10**9, first[1] + 10**9))
+    again = runlog.current_run()
+    assert first[0] == again[0] == "r1" and first != again

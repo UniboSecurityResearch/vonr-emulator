@@ -14,10 +14,21 @@ CONTROL = "/shared/control"
 RUNS = "/shared/runs"
 
 
+def current_run():
+    """(name, publication) of the run in progress, ("", None) without one. The publication (the time
+    /shared/control/run was written) tells apart two runs with the same name, e.g. a run generated again."""
+    path = os.path.join(CONTROL, "run")
+    try:
+        with open(path) as f:
+            return f.read().strip(), os.stat(path).st_mtime_ns
+    except OSError:
+        return "", None
+
+
 class Log:
     def __init__(self, device=None):
         self.device = device or socket.gethostname()
-        self.run = None
+        self.run = None                  # (name, publication) of the run whose events file is open
         self.fh = None
         self.checked = 0
         self.local = open(f"/var/log/{self.device}-events.jsonl", "a", buffering=1) if os.path.isdir("/var/log") \
@@ -28,15 +39,13 @@ class Log:
         if now - self.checked < 1:
             return
         self.checked = now
-        try:
-            run = open(os.path.join(CONTROL, "run")).read().strip()
-        except OSError:
-            run = ""
-        if run != self.run:
+        current = current_run()
+        if current != self.run:
             if self.fh:
                 self.fh.close()
             self.fh = None
-            self.run = run
+            self.run = current
+            run = current[0]
             if run:
                 d = os.path.join(RUNS, run, "events")
                 try:

@@ -3,22 +3,22 @@
 import json
 import os
 
+from .runlog import current_run
+
 
 class PlanWatcher:
     def __init__(self, loop, eps, log, device):
         self.loop, self.eps, self.log, self.device = loop, eps, log, device
-        self.run = None
+        self.run = None                  # (name, publication) of the run whose plan is loaded
         self.loop.call_later(1, self.check)
 
     def check(self):
-        try:
-            run = open("/shared/control/run").read().strip()
-        except OSError:
-            run = ""
-        if run and run != self.run:
+        current = current_run()
+        run = current[0]
+        if run and current != self.run:
             path = f"/shared/runs/{run}/plan/{self.device}.json"
             if os.path.exists(path):
-                self.run = run
+                self.run = current
                 try:
                     entries = json.load(open(path))
                 except ValueError:

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # restart-nf.sh: restarts network functions of the lab after a change of their code or configuration (development)
-#   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf pstn (default: all of them);
+#   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn (default:
+#                                      all of them);
 #                                      OpenSIPS: pcscf icscf scscf (a restarted S-CSCF or P-CSCF forgets the
 #                                      registrations: restart ue and roam as well)
 # The folders of the devices are written again from nf/ and py/ (scripts/genlab.py --devices) and copied into the
 # running devices before the restart, as Kathara does when a device starts.
 source "$(dirname "$0")/lib.sh"
 roles=("$@")
-((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf pstn)
+((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn)
 python3 "$ROOT_DIR/scripts/genlab.py" --devices > /dev/null || die "genlab.py --devices failed"
 # push <device>: lab/<device>/ into / of the running device
 push() {
@@ -43,6 +44,8 @@ for r in "${roles[@]}"; do
 				fi ;;
 			*)
 				# the supervisor of the device (lab_supervise) starts it again
+				# the BCCAS device runs the conference focus too
+				[[ $r == bccas ]] && ksh "$d" "pkill -f '^python3 -u /opt/lab/py/nf/bccas_focus.py'"
 				ksh "$d" "pkill -f '^python3 -u /opt/lab/py/nf/$prog.py'" && ok "$d: $prog restarted" ;;
 		esac
 	done
