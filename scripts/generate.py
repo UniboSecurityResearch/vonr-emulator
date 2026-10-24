@@ -34,6 +34,7 @@ from imslab import catalog  # noqa: E402
 
 SHARED = os.path.join(ROOT, "lab", "shared")
 RUNS = os.path.join(ROOT, "runs")              # the runs that are over
+FAULT_TAIL = 5                                 # seconds of the window of a fault after the end of its call
 CONTROL = os.path.join(SHARED, "control")
 
 
@@ -150,14 +151,17 @@ def plan_calls(args, rnd, t0):
             dur = 14.0
         start, end = when, when + dur
         ck, tk = v["kind"]
-        parties = pick_parties(rnd, lines, v, scope, group, (start - 0.5, end + 2))
+        # the lines of a call with an anomaly stay reserved until the end of the window of its fault, which matches
+        # the calls between the same numbers
+        tail = FAULT_TAIL if aname else 2
+        parties = pick_parties(rnd, lines, v, scope, group, (start - 0.5, end + tail))
         if not parties:
             when += 0.5
             continue
         draw = None
         caller, callee, fwd = parties
         for num in (caller, callee) + ((fwd,) if fwd else ()):
-            lines.take(num, start - 0.5, end + (6 if num == fwd else 2))
+            lines.take(num, start - 0.5, end + (tail + 4 if num == fwd else tail))
         n += 1
         cid = f"c{n:05d}"
         cl, tl = lines.lines[caller], lines.lines[callee]
@@ -200,7 +204,7 @@ def plan_calls(args, rnd, t0):
                 op = pick_op(rnd, a["role"], call, ck, tk)
                 dev = f"{op}_{a['role']}"
                 call["anomaly_nf"] = dev
-                f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + 5,
+                f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + FAULT_TAIL,
                          caller=caller if not ce.get("anonymous") else "", callee=callee)
                 if a["role"] == "mtas":
                     f["sescase"] = rnd.choice(["orig", "term"]) if vname not in catalog.ORIG_ONLY else "orig"
