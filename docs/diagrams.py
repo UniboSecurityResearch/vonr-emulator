@@ -9,7 +9,7 @@ from html import escape
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "docs", "img")
-sys.path.insert(0, os.path.join(ROOT, "lab", "shared", "py"))
+sys.path.insert(0, os.path.join(ROOT, "py"))
 import topology as t  # noqa: E402
 
 STYLE = """<style>

@@ -7,9 +7,10 @@ with the next iFC, as in the operational networks whose signalling the SIP-Class
 (the numbers in /shared/control/li_targets.json, a list) it stays in the session as a routing B2BUA, so that the
 delivery function can copy the media.
 """
+import os
 import sys
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import app, b2bua, sip as s  # noqa: E402
 
 

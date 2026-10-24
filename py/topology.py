@@ -1,8 +1,8 @@
 """Topology of the 5G-roaming lab: operators, devices, collision domains and addresses.
 
 The single source of the structure of the lab. scripts/genlab.py writes lab/lab.conf, the device
-startups and lab/shared/env/*.env from it; the dataset exporter maps the captured addresses to the
-network functions with it.
+startups, the device folders and lab/shared/env/*.env from it; the dataset exporter maps the captured
+addresses to the network functions with it.
 
 Every operator is a 5G SA network with its own Open5GS core, UERANSIM RAN and IMS core. The operators
 meet on the inter-operator network (collision domain "ipx", as the GSMA IPX): their core routers and

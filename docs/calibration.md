@@ -20,7 +20,7 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
 [`scripts/calibrate.py`](../scripts/calibrate.py) reads a corpus in the format of the SIP-Classifier dataset (a CSV with
 `Signaling Flow` and `Class`), kept outside the repository, and uses only aggregate statistics of it:
 
-1. the **features** of a set of flows ([`imslab/features.py`](../lab/shared/py/imslab/features.py)): the share of the
+1. the **features** of a set of flows ([`imslab/features.py`](../py/imslab/features.py)): the share of the
    flows that cross each network function, that start at each network function (where the session enters the
    observed core: a P-CSCF, the GTW, the IBCF...), that contain each message identifier (181, 182, 183, INFO, UPDATE,
    PRACK, CANCEL, BYE, REFER, NOTIFY, SUBSCRIBE...) and each response code to INVITE; computed on the valid and on the

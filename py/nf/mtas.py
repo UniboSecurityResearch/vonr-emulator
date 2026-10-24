@@ -16,13 +16,13 @@ Services of a user, from /shared/control/mmtel.json (written by the generator): 
 Forwarding: 181 Call Is Being Forwarded towards the caller, History-Info with the cause (RFC 7044, TS 24.604),
 at most MAX_DIVERSIONS diversions per call (then 480).
 """
+import os
 import sys
 import time
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import app, b2bua, sip as s  # noqa: E402
 
-import os  # noqa: E402
 
 DOMAIN = os.environ.get("IMS_DOMAIN", "")
 MRF = (os.environ.get("MRF_IP", ""), 5060)

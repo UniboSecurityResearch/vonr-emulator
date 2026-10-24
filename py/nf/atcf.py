@@ -17,7 +17,7 @@ import socket
 import sys
 import time
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import faults, runlog, sip as s  # noqa: E402
 
 PORT = 5060

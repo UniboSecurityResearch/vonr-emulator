@@ -3,9 +3,10 @@
 MTAS). An INVITE gets 183 Session Progress with the SDP of the MRF and the announcement as early media (RTP
 towards the offer), until CANCEL (487) or BYE; with ;answer in the Request-URI it answers 200 OK instead.
 """
+import os
 import sys
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import app, sdp as sdpmod, sip as s, ua  # noqa: E402
 
 

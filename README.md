@@ -37,7 +37,7 @@ RAM for the 96 devices.
 ./5g-roaming stop
 ```
 
-The dataset of a run is in `lab/shared/runs/<run>/dataset/`: `dataset.csv` (`Signaling Flow,Class`) and `dialogs.csv`
+The dataset of a run is in `runs/<run>/dataset/`: `dataset.csv` (`Signaling Flow,Class`) and `dialogs.csv`
 (the flows with their metadata). An example of a valid flow, a call between two subscribers of the same operator:
 
 ```

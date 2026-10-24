@@ -5,7 +5,7 @@ circuit-switched networks, with injected anomalies - and its dataset.
     ./scripts/generate.py [--calls N] [--rate R] [--anomalies P] [--seed S] [--run NAME] [--plan-only]
                           [--profile independent|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
 
-The plan (lab/shared/runs/<run>/plan.json) is built from the catalogue (lab/shared/py/imslab/catalog.py): every call
+The plan (plan.json) is built from the catalogue (py/imslab/catalog.py): every call
 is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) with a scope (one operator, two operators,
 a roaming party) and a group (a member of the BCC group or not), between lines chosen accordingly, with its timing; a
 fraction P of the calls gets an anomaly of the catalogue (a fault of a network function, of a user equipment or of
@@ -15,7 +15,9 @@ catalogue, chosen without any reference corpus) or one calibrated on the aggrega
 (plan/<device>.json), the MMTel services (control/mmtel.json), the faults of the network functions
 (control/faults.json) and the lawful interception targets (control/li_targets.json); then it starts the captures
 (scripts/capture.sh), publishes the run (control/run), applies the transport anomalies (netem) in their windows,
-waits for the last call, stops the captures and exports the dataset (scripts/export.py).
+waits for the last call, stops the captures and exports the dataset (scripts/export.py). The run in progress is in
+lab/shared/runs/<run> (the devices read its plans and write their captures and events there); at the end it moves
+to runs/<run>, out of the lab.
 """
 import argparse
 import json
@@ -26,11 +28,12 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "lab", "shared", "py"))
+sys.path.insert(0, os.path.join(ROOT, "py"))
 import topology as t  # noqa: E402
 from imslab import catalog  # noqa: E402
 
 SHARED = os.path.join(ROOT, "lab", "shared")
+RUNS = os.path.join(ROOT, "runs")              # the runs that are over
 CONTROL = os.path.join(SHARED, "control")
 
 
@@ -328,6 +331,8 @@ def main():
     rnd = random.Random(seed)
     run = args.run or time.strftime("run-%Y%m%d-%H%M%S")
     run_dir = os.path.join(SHARED, "runs", run)
+    if os.path.exists(os.path.join(RUNS, run)):
+        sys.exit(f"run {run} exists already (runs/{run})")
     for d in ("plan", "events", "pcap"):
         os.makedirs(os.path.join(run_dir, d), exist_ok=True)
     t0 = time.time() + 10
@@ -389,10 +394,16 @@ def main():
         for dev in active:
             netem(dev, None)
         write_json(os.path.join(CONTROL, "faults.json"), [])
+        # the run is over: the devices stop writing its events
+        with open(os.path.join(CONTROL, "run"), "w") as f:
+            f.write("")
         r = sh(f"./scripts/capture.sh stop {run}")
         print(r.stdout.strip() or r.stderr.strip())
     if not args.no_export:
         subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "export.py"), run], cwd=ROOT)
+    os.makedirs(RUNS, exist_ok=True)
+    os.rename(run_dir, os.path.join(RUNS, run))
+    print(f"run {run} in runs/{run}")
 
 
 if __name__ == "__main__":

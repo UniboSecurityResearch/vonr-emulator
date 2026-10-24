@@ -2,7 +2,7 @@
 # ruff, pytest), so they need only Docker on the host and give the same results as the CI.
 #
 #   make check      every check (CHECKS="shell python" for some of them)
-#   make lab        lab/lab.conf, the startups and the diagrams of docs/ again from lab/shared/py/topology.py
+#   make lab        lab/lab.conf, the startups, the device folders and the diagrams of docs/ again from py/topology.py
 #   make shell      shell in the devtools image, with the repository mounted on /src
 
 DEVTOOLS ?= 5g-mcptt/devtools:latest

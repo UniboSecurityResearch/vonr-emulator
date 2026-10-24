@@ -1,7 +1,12 @@
-# state of the running lab and results of the runs (lab/shared is mounted on /shared in every device)
+# state of the running lab and the run in progress (lab/shared is mounted on /shared in every device)
 lab/shared/control/
 lab/shared/runs/
 lab/shared/env/run.env
+# folders of the devices, written by scripts/genlab.py from nf/, py/ and roles/
+/lab/*/
+!/lab/shared/
+# the runs of the generator
+/runs/
 # outputs
 datasets/
 dist/

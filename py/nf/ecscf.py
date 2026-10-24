@@ -7,7 +7,7 @@ through the MGCF (GTW) of the operator.
 import os
 import sys
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import app, b2bua  # noqa: E402
 
 GTW = (os.environ["GTW_IP"], 5060)

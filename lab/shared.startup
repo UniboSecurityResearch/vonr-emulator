@@ -6,12 +6,13 @@
 #    the operator of the device (/shared/env/<op>.env, <op> = the prefix of the device name, a_ or b_),
 #    with the names that the network functions expect (AMF_IP, PCSCF_IP, IMS_DOMAIN, ...). The files are
 #    written by scripts/genlab.py from lab/shared/py/topology.py, the description of the lab;
-# 2) writes /etc/lab-functions.sh: functions used by the device startups and the role scripts
-#    (/shared/roles/<role>.sh).
+# 2) writes /etc/lab-functions.sh: functions used by the device startups (with the script of the role of the
+#    device, roles/<role>.sh).
+# The configurations of the network functions (/mnt/<nf>) and the Python code of the lab (/opt/lab/py) are
+# copied by Kathara from the folder of the device, lab/<device>/ (written by scripts/genlab.py); /shared holds
+# only what the devices and the host exchange: the parameters (env/), the control files of the generator
+# (control/) and the run in progress (runs/).
 # =============================================================================
-
-# files copied by Kathara may lose the execute bit
-chmod +x /shared/roles/*.sh /shared/nf/*/*.sh /shared/nf/*/*.py 2> /dev/null
 
 dev=$(hostname)
 op=${dev%%_*}
@@ -40,7 +41,7 @@ cat > /etc/lab-functions.sh << 'EOF'
 set -a
 . /etc/lab.env
 set +a
-export PYTHONPATH=/shared/py${PYTHONPATH:+:$PYTHONPATH}
+export PYTHONPATH=/opt/lab/py${PYTHONPATH:+:$PYTHONPATH}
 
 # lab_ip <ip> [interface]: address (/24) on an interface (eth0, eth1... follow the order of the
 # collision domains of the device in lab.conf)
@@ -60,14 +61,12 @@ lab_dns() {
 	echo "nameserver $DNS_IP" > /etc/resolv.conf
 }
 
-# lab_nf <name> [mount]: the configuration of a network function from /shared/nf/<name> in /mnt/<mount>
-# (default <name>), where the init scripts of the images look for it
+# lab_nf <name> [mount]: the configuration of a network function, nf/<name> of the repository in /mnt/<mount>
+# (default <name>), where the init scripts of the images look for it: copied by Kathara from lab/<device>/mnt
+# (scripts/genlab.py reads these lines); the files copied may lose the execute bit
 lab_nf() {
-	local dst=/mnt/${2:-$1}
-	rm -rf "$dst"
-	mkdir -p "$dst"
-	cp -a "/shared/nf/$1/." "$dst/"
-	chmod +x "$dst"/*.sh "$dst"/*.py 2> /dev/null
+	chmod +x "/mnt/${2:-$1}"/*.sh "/mnt/${2:-$1}"/*.py 2> /dev/null
+	return 0
 }
 
 # lab_wait_tcp <host> <port>: wait until a TCP service is reachable

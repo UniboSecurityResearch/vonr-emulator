@@ -21,7 +21,7 @@ for op in $ops; do
 	for nf in pcscf icscf scscf; do check "${op}_$nf" "OpenSIPS" "pgrep -x opensips"; done
 	check "${op}_hss" "PyHSS" "pgrep -f hssService.py"
 	for nf in mtas asli mrf gtw msc ibcf ecscf bccas atcf; do
-		check "${op}_$nf" "$nf.py" "pgrep -f '^python3 -u /shared/py/nf/$nf.py'"
+		check "${op}_$nf" "$nf.py" "pgrep -f '^python3 -u /opt/lab/py/nf/$nf.py'"
 	done
 	for dev in "${op}_ue" "${op}_roam"; do
 		running_devices | grep -qx "$dev" || continue
@@ -39,5 +39,5 @@ PY" 2>/dev/null)
 		else ko "$dev: $good/$total IMS clients registered"; rc=1; fi
 	done
 done
-check pstn "pstn.py" "pgrep -f '^python3 -u /shared/py/nf/pstn.py'"
+check pstn "pstn.py" "pgrep -f '^python3 -u /opt/lab/py/nf/pstn.py'"
 exit $rc

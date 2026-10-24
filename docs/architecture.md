@@ -3,7 +3,7 @@
 [Documentation](README.md) › Architecture
 
 The lab is a Kathara network of three mobile operators, an inter-operator network and a PSTN. Its single description is
-[`lab/shared/py/topology.py`](../lab/shared/py/topology.py): `scripts/genlab.py` writes `lab/lab.conf`, one startup per
+[`py/topology.py`](../py/topology.py): `scripts/genlab.py` writes `lab/lab.conf`, one startup per
 device and the parameters of every operator (`lab/shared/env/*.env`) from it; `docs/diagrams.py` draws the
 diagrams of these pages from it too (`make lab`).
 

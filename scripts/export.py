@@ -3,9 +3,9 @@
 
     ./scripts/export.py <run> [--out DIR]
 
-Reads lab/shared/runs/<run>/pcap/*.pcap (scripts/capture.sh), the events of the devices
-(lab/shared/runs/<run>/events/*.jsonl) and the plan of the run (plan.json, written by the generator), and writes
-to lab/shared/runs/<run>/dataset/ (or DIR):
+Reads the captures of a run, <run>/pcap/*.pcap (scripts/capture.sh), the events of the devices
+(<run>/events/*.jsonl) and the plan of the run (plan.json, written by the generator), and writes to <run>/dataset/
+(or DIR); <run> is runs/<run>, or lab/shared/runs/<run> while the run is in progress:
   dataset.csv   Signaling Flow,Class - the format of the SIP-Classifier dataset (0 valid, 1 anomalous, 2 unknown)
   dialogs.csv   one row per flow: the flow and its metadata (plan call, variant, operators of the caller and of
                 the callee, roaming, scope, group and setup of the call, injected anomaly and the network function
@@ -28,7 +28,8 @@ import random
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "lab", "shared", "py"))
+sys.path.insert(0, os.path.join(ROOT, "py"))
+RUNS = (os.path.join(ROOT, "runs"), os.path.join(ROOT, "lab", "shared", "runs"))
 from imslab import catalog, flows, pcap  # noqa: E402
 import topology  # noqa: E402
 
@@ -79,7 +80,10 @@ def main():
     ap.add_argument("--no-history", action="store_true",
                     help="reference flows of the clean calls of this run only, not of the other runs")
     args = ap.parse_args()
-    run_dir = args.run if os.path.isdir(args.run) else os.path.join(ROOT, "lab", "shared", "runs", args.run)
+    run_dir = args.run if os.path.isdir(args.run) else next(
+        (os.path.join(d, args.run) for d in RUNS if os.path.isdir(os.path.join(d, args.run))), "")
+    if not os.path.isdir(run_dir):
+        sys.exit(f"no run {args.run} in runs/")
     out_dir = args.out or os.path.join(run_dir, "dataset")
     os.makedirs(out_dir, exist_ok=True)
 
@@ -146,8 +150,8 @@ def main():
         if not r["anomaly"] and r["final"] == r["expected"]:
             clean[(r["variant"], r["orig_op"], r["term_op"])].add(r["flow"])
     if not args.no_history:
-        for path in glob.glob(os.path.join(os.path.dirname(run_dir.rstrip("/")), "*", "dataset", "dialogs.csv")):
-            if os.path.dirname(os.path.dirname(path)) == run_dir.rstrip("/"):
+        for path in [p for d in RUNS for p in glob.glob(os.path.join(d, "*", "dataset", "dialogs.csv"))]:
+            if os.path.realpath(os.path.dirname(os.path.dirname(path))) == os.path.realpath(run_dir):
                 continue
             for r in csv.DictReader(open(path)):
                 if r.get("class") == "0" and not r.get("anomaly"):

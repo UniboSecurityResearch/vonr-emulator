@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # restart-nf.sh: restarts network functions of the lab after a change of their code or configuration (development)
 #   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf pstn (default: all of them);
-#                                      OpenSIPS: pcscf icscf scscf (configuration copied again from lab/shared/nf;
-#                                      a restarted S-CSCF or P-CSCF forgets the registrations: restart ue and roam
-#                                      as well)
+#                                      OpenSIPS: pcscf icscf scscf (a restarted S-CSCF or P-CSCF forgets the
+#                                      registrations: restart ue and roam as well)
+# The folders of the devices are written again from nf/ and py/ (scripts/genlab.py --devices) and copied into the
+# running devices before the restart, as Kathara does when a device starts.
 source "$(dirname "$0")/lib.sh"
 roles=("$@")
 ((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf pstn)
+python3 "$ROOT_DIR/scripts/genlab.py" --devices > /dev/null || die "genlab.py --devices failed"
+# push <device>: lab/<device>/ into / of the running device
+push() {
+	local id
+	id=$(kcontainer "$1")
+	[[ -n $id ]] || { ko "$1 is not running"; return 1; }
+	tar -C "$LAB_DIR/$1" -cf - . | docker exec -i "$id" tar -C / -xf -
+}
 ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
 for r in "${roles[@]}"; do
 	prog=$r
@@ -16,6 +25,7 @@ for r in "${roles[@]}"; do
 		grep -q "^${o}_$r\[" "$LAB_DIR/lab.conf" && echo "${o}_$r"
 	done)
 	for d in $devs; do
+		push "$d" || continue
 		case $r in
 			pcscf | icscf | scscf)
 				ksh "$d" "pkill -x opensips; sleep 1; source /etc/lab-functions.sh; lab_nf $r; \
@@ -33,7 +43,7 @@ for r in "${roles[@]}"; do
 				fi ;;
 			*)
 				# the supervisor of the device (lab_supervise) starts it again
-				ksh "$d" "pkill -f '^python3 -u /shared/py/nf/$prog.py'" && ok "$d: $prog restarted" ;;
+				ksh "$d" "pkill -f '^python3 -u /opt/lab/py/nf/$prog.py'" && ok "$d: $prog restarted" ;;
 		esac
 	done
 done

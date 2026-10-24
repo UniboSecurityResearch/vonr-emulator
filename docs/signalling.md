@@ -7,7 +7,7 @@ How the sessions cross the IMS cores of the lab, the source of the flows of the 
 ## Registration
 
 A UE attaches to the 5G core of its operator (UERANSIM, Open5GS) and opens the `ims` PDU session, whose address is
-static. Its IMS client (`ue-agent`, [`lab/shared/py/nf/ue_agent.py`](../lab/shared/py/nf/ue_agent.py)) registers with
+static. Its IMS client (`ue-agent`, [`py/nf/ue_agent.py`](../py/nf/ue_agent.py)) registers with
 IMS-AKA: an initial REGISTER without credentials, the 401 of the S-CSCF with the AKAv1-MD5 challenge (vectors of
 PyHSS), the second REGISTER with the response computed with Milenage from the keys of the USIM. The UEs register
 without sec-agree: the IPsec SAs of the Gm interface do not change the signalling of the core.
@@ -48,7 +48,7 @@ their network become encrypted tokens towards the other operators.
 
 ## Roaming
 
-The subscribers of the roaming table of [`topology.py`](../lab/shared/py/topology.py) (C in A and B, B in A) use the
+The subscribers of the roaming table of [`topology.py`](../py/topology.py) (C in A and B, B in A) use the
 RAN and the P-CSCF of the visited network: IMS roaming with local breakout of the `ims` DNN (GSMA IR.65). Their
 registration crosses the visited P-CSCF (`P-Visited-Network-ID`), the **ATCF** of the visited network, the two IBCFs and
 the I-CSCF of the home network; the Path and the Service-Route keep the visited nodes in their sessions:

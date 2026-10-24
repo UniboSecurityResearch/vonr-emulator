@@ -30,7 +30,7 @@ anomalies of a run follow the weights of its profile.
 
 ## Variants
 
-The catalogue is [`lab/shared/py/imslab/catalog.py`](../lab/shared/py/imslab/catalog.py). Every variant has a weight in
+The catalogue is [`py/imslab/catalog.py`](../py/imslab/catalog.py). Every variant has a weight in
 the independent profile and the expected final response of the caller:
 
 | Group | Variants |
@@ -72,7 +72,7 @@ window, so the other calls that cross it in that window are marked as exposed.
 
 The anomalies of the capture are the lower-layer issues of the probes that collect the signalling of an operational
 network: the network behaves correctly, but the flow of the session is incomplete. The exporter applies them to the
-flows of the call ([`imslab/flows.py`](../lab/shared/py/imslab/flows.py), reproducible from the seed of the run):
+flows of the call ([`imslab/flows.py`](../py/imslab/flows.py), reproducible from the seed of the run):
 `split`, the legs of the B2BUAs (the application servers change the Call-ID) are not correlated and every leg becomes a
 flow; `one-way`, the messages of one direction of one link are missing; `cut-end` and `cut-start`, the session crosses
 the end or the start of the capture and the flow keeps only its first or its last messages. Their flows are always
@@ -80,8 +80,10 @@ anomalous.
 
 ## Dataset
 
-`lab/shared/runs/<run>/` holds the plan (`plan.json`, `plan/<device>.json`), the events of the devices (`events/`), the
-captures of the IMS network functions (`pcap/`, each message captured once, at its sender) and the dataset:
+`runs/<run>/` holds the plan (`plan.json`, `plan/<device>.json`), the events of the devices (`events/`), the
+captures of the IMS network functions (`pcap/`, each message captured once, at its sender) and the dataset. While the
+run is in progress it is in `lab/shared/runs/<run>/`, where the devices read their plans and write their captures and
+events; at the end the generator moves it to `runs/`:
 
 - `dataset/dataset.csv`: `Signaling Flow,Class`, the format of the SIP-Classifier dataset;
 - `dataset/dialogs.csv`: the same flows with their metadata (plan call, variant, operators of the caller and of the

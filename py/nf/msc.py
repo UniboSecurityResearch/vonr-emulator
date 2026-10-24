@@ -12,7 +12,7 @@ import os
 import sys
 import time
 
-sys.path.insert(0, "/shared/py")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # py/: imslab
 from imslab import faults, numbering, plan, runlog, sip as s, ua  # noqa: E402
 
 ENV = os.environ

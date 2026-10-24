@@ -8,8 +8,8 @@ the SIP-Classifier paper), from aggregate statistics only; and the comparison of
 PATH is a CSV with the columns "Signaling Flow" and "Class" (0 valid, 1 anomalous, 2 unknown), kept outside the
 repository. The script computes the share of the flows with each feature (imslab.features: network functions, first
 network function, messages, response codes to INVITE) among the valid and among the anomalous flows of the corpus.
-From the flows exported by the runs of the lab (lab/shared/runs/*/dataset/
-dialogs.csv, or the runs given) it measures the same features for the cells of the calls (variant, scope, group,
+From the flows exported by the runs of the lab (runs/*/dataset/dialogs.csv, or
+the runs given) it measures the same features for the cells of the calls (variant, scope, group,
 setup) and for the anomalies, and finds the weights whose mixture is closest to the corpus:
 
   - valid flows: the weights of the variants, scopes, groups and setups (each non-negative, summing to one) that
@@ -41,8 +41,8 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RUNS = os.path.join(ROOT, "lab", "shared", "runs")
-sys.path.insert(0, os.path.join(ROOT, "lab", "shared", "py"))
+RUNS = os.path.join(ROOT, "runs")
+sys.path.insert(0, os.path.join(ROOT, "py"))
 from imslab import catalog, features  # noqa: E402
 
 MIN_SAMPLES = 3        # flows of a cell or of an anomaly for its own signature

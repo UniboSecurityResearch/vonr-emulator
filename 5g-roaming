@@ -8,8 +8,8 @@
 #   ./5g-roaming export <run>            the dataset of a run again (scripts/export.py)
 #   ./5g-roaming calibrate --dataset CSV a profile calibrated on a reference corpus (scripts/calibrate.py)
 #   ./5g-roaming calibrate --compare RUN a run next to the corpus of a profile (--profile NAME)
-#   ./5g-roaming runs                    the runs and their datasets
-#   ./5g-roaming lab                     lab.conf, the startups and the diagrams again from lab/shared/py/topology.py
+#   ./5g-roaming runs                    the runs (runs/) and their datasets
+#   ./5g-roaming lab                     lab.conf, startups, device folders and diagrams again from py/topology.py
 #   ./5g-roaming connect <device>        shell in a device
 #   ./5g-roaming restart <role...>       restarts network functions after a change (scripts/restart-nf.sh)
 #   ./5g-roaming check                   development checks (make check)
@@ -24,6 +24,8 @@ cmd=${1:-help}
 case $cmd in
 	start)
 		python3 "$S/genlab.py" --check > /dev/null || { echo "lab files out of date: ./5g-roaming lab" >&2; exit 1; }
+		# the folders of the devices (configurations and code copied into the devices) from nf/, py/ and roles/
+		python3 "$S/genlab.py" --devices > /dev/null
 		kathara lstart -d "$ROOT/lab" --noterminals
 		if [[ ${1:-} == --wait ]]; then
 			echo "waiting for the registrations of the UEs (a few minutes at the first start)..."
@@ -40,7 +42,7 @@ case $cmd in
 	export) exec python3 "$S/export.py" "$@" ;;
 	calibrate) exec python3 "$S/calibrate.py" "$@" ;;
 	runs)
-		for d in "$ROOT"/lab/shared/runs/*/; do
+		for d in "$ROOT"/runs/*/; do
 			[[ -d $d ]] || continue
 			r=$(basename "$d")
 			if [[ -f $d/dataset/dataset.csv ]]; then
