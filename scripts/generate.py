@@ -4,6 +4,7 @@ circuit-switched networks, with injected anomalies - and its dataset.
 
     ./scripts/generate.py [--calls N] [--rate R] [--anomalies P] [--seed S] [--run NAME] [--plan-only]
                           [--profile independent|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
+                          [--stop-lab]
 
 The plan (plan.json) is built from the catalogue (py/imslab/catalog.py): every call
 is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) with a scope (one operator, two operators,
@@ -330,6 +331,8 @@ def main():
     ap.add_argument("--only-anomalies", help="only these anomalies (comma-separated names of the catalogue)")
     ap.add_argument("--plan-only", action="store_true", help="write the plan and stop")
     ap.add_argument("--no-export", action="store_true")
+    ap.add_argument("--stop-lab", action="store_true",
+                    help="stop the lab (kathara lclean of this lab) when the run is over, also after an error")
     args = ap.parse_args()
     if args.anomalies is None:
         prof = load_profile(args.profile) if args.profile != "independent" and not args.uniform else {}
@@ -367,6 +370,16 @@ def main():
           f"{round((end - t0) / 60, 1)} min, seed {seed}")
     if args.plan_only:
         return
+    try:
+        execute(args, run, run_dir, end, faults, mmtel, li, net)
+    finally:
+        if args.stop_lab:
+            print("stopping the lab (kathara lclean)")
+            subprocess.run(["kathara", "lclean", "-d", os.path.join(ROOT, "lab")], cwd=ROOT)
+
+
+def execute(args, run, run_dir, end, faults, mmtel, li, net):
+    """The run of a plan: control files, captures, netem windows, end of the run, export, move to runs/."""
     os.makedirs(CONTROL, exist_ok=True)
     write_json(os.path.join(CONTROL, "mmtel.json"), mmtel)
     write_json(os.path.join(CONTROL, "faults.json"), faults)

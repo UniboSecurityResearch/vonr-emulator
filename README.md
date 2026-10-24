@@ -32,7 +32,7 @@ RAM for the 96 devices.
 
 ```bash
 ./5g-roaming start --wait                          # the lab, until every UE is registered
-./5g-roaming generate --calls 200 --rate 30        # a run: plan, captures, anomalies, dataset
+./5g-roaming generate --calls 200 --rate 30        # a run: plan, captures, anomalies, dataset (--stop-lab: then stop)
 ./5g-roaming runs                                  # the runs and their datasets
 ./5g-roaming stop
 ```

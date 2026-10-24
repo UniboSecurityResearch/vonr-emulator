@@ -21,6 +21,7 @@ anomalies in their windows, waits for the last call and exports the dataset. Opt
 | `--uniform` | every variant, scope, group, setup and anomaly with the same weight (to measure their signatures) |
 | `--only V,...`, `--only-anomalies A,...` | only these variants or anomalies |
 | `--seed S`, `--run NAME`, `--plan-only`, `--li-targets N` | reproducibility, name, plan without running it, lawful interception targets |
+| `--stop-lab` | stop the lab when the run is over (also after an error): the 96 devices take resources while idle |
 
 A line (a 5G, CS or PSTN subscriber) takes part in one call at a time; the services of a call (e.g. the forwarding of
 the callee) are active only while its lines are reserved for it. A call with an anomaly draws the anomaly first, then
