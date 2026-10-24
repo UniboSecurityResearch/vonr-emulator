@@ -1,7 +1,7 @@
 {
  "name": "sip-classifier",
  "description": "weights calibrated on the aggregate features of sip_dataset.csv (10000 valid and 8344 anomalous flows)",
- "created": "2026-10-24 01:05:51",
+ "created": "2026-10-24 05:15:07",
  "variants": {
   "basic": 0.0,
   "callee-hangup": 0.0,
@@ -11,33 +11,33 @@
   "unavailable": 0.0,
   "cfu": 0.0,
   "cfb": 0.0,
-  "cfnr": 1.427,
+  "cfnr": 1.429,
   "hold-resume": 0.0,
   "dtmf": 0.0,
   "session-refresh": 0.0,
   "oir": 0.0,
   "acr-rejected": 0.0,
   "baoc": 0.0,
-  "baoc-announcement": 3.113,
+  "baoc-announcement": 3.097,
   "baic": 0.0,
-  "to-pstn": 0.99,
-  "from-pstn": 0.305,
+  "to-pstn": 0.0,
+  "from-pstn": 1.982,
   "to-cs": 0.0,
   "from-cs": 0.0,
-  "cs-to-pstn": 2.559,
+  "cs-to-pstn": 2.592,
   "emergency": 0.0,
   "conference": 0.0,
-  "pstn-to-cs": 2.894,
+  "pstn-to-cs": 2.841,
   "to-pstn-busy": 0.0,
-  "from-pstn-busy": 8.812,
+  "from-pstn-busy": 8.771,
   "to-pstn-decline": 0.0,
-  "from-pstn-decline": 0.89,
-  "to-pstn-cancel-ringing": 3.988,
-  "from-pstn-cancel-ringing": 12.637,
-  "to-pstn-unavailable": 1.003,
-  "from-pstn-unavailable": 2.188,
-  "to-pstn-callee-hangup": 29.209,
-  "from-pstn-callee-hangup": 29.985
+  "from-pstn-decline": 0.892,
+  "to-pstn-cancel-ringing": 4.96,
+  "from-pstn-cancel-ringing": 11.685,
+  "to-pstn-unavailable": 1.855,
+  "from-pstn-unavailable": 1.359,
+  "to-pstn-callee-hangup": 28.325,
+  "from-pstn-callee-hangup": 30.211
  },
  "anomalies": {
   "mtas-500": 0.0,
@@ -47,21 +47,21 @@
   "mtas-lost-ack": 0.0,
   "mtas-lost-bye": 0.0,
   "asli-no-answer": 0.0,
-  "asli-wrong-code": 9.213,
+  "asli-wrong-code": 10.485,
   "gtw-503": 0.0,
   "gtw-no-answer": 0.0,
-  "msc-500": 5.247,
+  "msc-500": 4.421,
   "ue-no-ack": 0.0,
   "ue-no-prack": 0.0,
   "ue-wrong-rack": 0.0,
   "ue-no-update": 0.0,
-  "ue-double-bye": 1.105,
+  "ue-double-bye": 2.904,
   "ue-bye-before-ack": 0.0,
   "ue-malformed-sdp": 0.0,
   "ue-cancel-race": 0.0,
   "ue-no-bye-answer": 0.0,
   "ue-no-prack-answer": 0.0,
-  "ibcf-403": 0.188,
+  "ibcf-403": 0.0,
   "ibcf-no-answer": 0.0,
   "scscf-loss": 0.0,
   "icscf-delay": 0.0,
@@ -69,42 +69,43 @@
   "ibcf-loss": 0.0,
   "capture-split": 0.0,
   "capture-one-way": 0.0,
-  "capture-split-one-way": 7.501,
-  "capture-cut-end": 20.181,
+  "capture-split-one-way": 3.117,
+  "capture-cut-end": 19.056,
   "capture-cut-start": 0.0,
-  "capture-cut-window": 56.565
+  "capture-cut-window": 60.017
  },
  "scopes": {
-  "local": 59.745,
-  "inter": 39.354,
-  "roaming": 0.901
+  "local": 59.743,
+  "inter": 39.351,
+  "roaming": 0.906
  },
  "groups": {
-  "none": 96.401,
-  "bcc": 3.599
+  "none": 96.389,
+  "bcc": 3.611
  },
  "setups": {
-  "precondition": 22.474,
-  "no-precondition": 70.914,
-  "no-100rel": 6.612
+  "precondition": 22.504,
+  "no-precondition": 70.459,
+  "no-100rel": 7.037
  },
  "anomalous": {
   "scopes": {
-   "local": 49.394,
-   "inter": 32.785,
-   "roaming": 17.821
+   "local": 48.188,
+   "inter": 32.612,
+   "roaming": 19.2
   },
   "groups": {
-   "none": 38.289,
-   "bcc": 61.711
+   "none": 50.61,
+   "bcc": 49.39
   },
   "setups": {
-   "precondition": 7.907,
-   "no-precondition": 49.103,
-   "no-100rel": 42.99
+   "precondition": 20.358,
+   "no-precondition": 57.832,
+   "no-100rel": 21.811
   }
  },
- "anomaly_fraction": 0.4366,
+ "anomaly_fraction": 0.2466,
+ "anomalous_share": 0.25,
  "corpus": {
   "valid": 10000,
   "anomalous": 8344,
@@ -114,93 +115,93 @@
  "features": {
   "nf:ASLI": {
    "corpus_valid": 0.9068,
-   "lab_valid": 0.9455,
+   "lab_valid": 0.9457,
    "corpus_anomalous": 0.44,
-   "lab_anomalous": 0.5259
+   "lab_anomalous": 0.5061
   },
   "nf:ATCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0084,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.1162
+   "lab_anomalous": 0.125
   },
   "nf:BCCAS": {
    "corpus_valid": 0.0093,
    "lab_valid": 0.0334,
    "corpus_anomalous": 0.2075,
-   "lab_anomalous": 0.1836
+   "lab_anomalous": 0.153
   },
   "nf:ECSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0013
+   "lab_anomalous": 0.0007
   },
   "nf:GTW": {
    "corpus_valid": 0.9329,
-   "lab_valid": 0.9546,
+   "lab_valid": 0.9547,
    "corpus_anomalous": 0.3772,
-   "lab_anomalous": 0.5468
+   "lab_anomalous": 0.5403
   },
   "nf:IBCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.014,
    "corpus_anomalous": 0.1808,
-   "lab_anomalous": 0.1479
+   "lab_anomalous": 0.1623
   },
   "nf:ICSCF": {
    "corpus_valid": 0.5417,
-   "lab_valid": 0.5914,
+   "lab_valid": 0.5917,
    "corpus_anomalous": 0.5256,
-   "lab_anomalous": 0.3721
+   "lab_anomalous": 0.4078
   },
   "nf:MSC": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0545,
+   "lab_valid": 0.0543,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.1046
+   "lab_anomalous": 0.1042
   },
   "nf:MTAS": {
    "corpus_valid": 0.9241,
-   "lab_valid": 0.9455,
+   "lab_valid": 0.9457,
    "corpus_anomalous": 0.5719,
-   "lab_anomalous": 0.5647
+   "lab_anomalous": 0.5594
   },
   "nf:OPBMRF": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0311,
+   "lab_valid": 0.031,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0136
+   "lab_anomalous": 0.0149
   },
   "nf:PCSCF": {
    "corpus_valid": 0.8603,
-   "lab_valid": 0.9455,
+   "lab_valid": 0.9457,
    "corpus_anomalous": 0.2616,
-   "lab_anomalous": 0.4785
+   "lab_anomalous": 0.4677
   },
   "nf:SCSCF": {
    "corpus_valid": 1.0,
-   "lab_valid": 0.9455,
+   "lab_valid": 0.9457,
    "corpus_anomalous": 0.94,
-   "lab_anomalous": 0.8373
+   "lab_anomalous": 0.8447
   },
   "first:ASLI": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0138
+   "lab_anomalous": 0.0163
   },
   "first:ATCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0067
+   "lab_anomalous": 0.0095
   },
   "first:BCCAS": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0123,
-   "lab_anomalous": 0.0045
+   "lab_anomalous": 0.0011
   },
   "first:ECSCF": {
    "corpus_valid": 0.0,
@@ -210,33 +211,33 @@
   },
   "first:GTW": {
    "corpus_valid": 0.5979,
-   "lab_valid": 0.5771,
+   "lab_valid": 0.5774,
    "corpus_anomalous": 0.121,
-   "lab_anomalous": 0.2755
+   "lab_anomalous": 0.2589
   },
   "first:IBCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1691,
-   "lab_anomalous": 0.0682
+   "lab_anomalous": 0.0546
   },
   "first:ICSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1321,
-   "lab_anomalous": 0.0675
+   "lab_anomalous": 0.0791
   },
   "first:MSC": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0256,
+   "lab_valid": 0.0259,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0212
+   "lab_anomalous": 0.0265
   },
   "first:MTAS": {
    "corpus_valid": 0.0259,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.2997,
-   "lab_anomalous": 0.1025
+   "lab_anomalous": 0.1063
   },
   "first:OPBMRF": {
    "corpus_valid": 0.0,
@@ -246,21 +247,21 @@
   },
   "first:PCSCF": {
    "corpus_valid": 0.3661,
-   "lab_valid": 0.3973,
+   "lab_valid": 0.3967,
    "corpus_anomalous": 0.1599,
-   "lab_anomalous": 0.1197
+   "lab_anomalous": 0.121
   },
   "first:SCSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1058,
-   "lab_anomalous": 0.3229
+   "lab_anomalous": 0.3288
   },
   "msg:W": {
    "corpus_valid": 0.0259,
    "lab_valid": 0.0143,
    "corpus_anomalous": 0.0354,
-   "lab_anomalous": 0.015
+   "lab_anomalous": 0.0298
   },
   "msg:Q": {
    "corpus_valid": 0.0,
@@ -270,15 +271,15 @@
   },
   "msg:S": {
    "corpus_valid": 0.2452,
-   "lab_valid": 0.2199,
+   "lab_valid": 0.2201,
    "corpus_anomalous": 0.0505,
-   "lab_anomalous": 0.121
+   "lab_anomalous": 0.1365
   },
   "msg:R": {
    "corpus_valid": 0.7845,
-   "lab_valid": 0.8399,
+   "lab_valid": 0.8403,
    "corpus_anomalous": 0.187,
-   "lab_anomalous": 0.3064
+   "lab_anomalous": 0.2922
   },
   "msg:H": {
    "corpus_valid": 0.0,
@@ -288,63 +289,63 @@
   },
   "msg:U": {
    "corpus_valid": 0.1195,
-   "lab_valid": 0.1888,
+   "lab_valid": 0.1891,
    "corpus_anomalous": 0.0002,
-   "lab_anomalous": 0.0204
+   "lab_anomalous": 0.0306
   },
   "msg:P": {
    "corpus_valid": 0.867,
-   "lab_valid": 0.8147,
+   "lab_valid": 0.814,
    "corpus_anomalous": 0.186,
-   "lab_anomalous": 0.1838
+   "lab_anomalous": 0.1964
   },
   "msg:C": {
    "corpus_valid": 0.2158,
-   "lab_valid": 0.2116,
+   "lab_valid": 0.2117,
    "corpus_anomalous": 0.0242,
-   "lab_anomalous": 0.0291
+   "lab_anomalous": 0.0385
   },
   "msg:B": {
    "corpus_valid": 0.6806,
-   "lab_valid": 0.6737,
+   "lab_valid": 0.6738,
    "corpus_anomalous": 0.0014,
-   "lab_anomalous": 0.0681
+   "lab_anomalous": 0.0568
   },
   "msg:F": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0005
+   "lab_anomalous": 0.0001
   },
   "msg:N": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0005
+   "lab_anomalous": 0.0001
   },
   "msg:E": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0005
+   "lab_anomalous": 0.0001
   },
   "inv:200": {
    "corpus_valid": 0.6812,
-   "lab_valid": 0.6737,
+   "lab_valid": 0.6738,
    "corpus_anomalous": 0.0059,
-   "lab_anomalous": 0.0754
+   "lab_anomalous": 0.0597
   },
   "inv:403": {
    "corpus_valid": 0.0001,
-   "lab_valid": 0.0311,
+   "lab_valid": 0.031,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0061
+   "lab_anomalous": 0.0059
   },
   "inv:404": {
    "corpus_valid": 0.005,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0031,
-   "lab_anomalous": 0.0921
+   "lab_anomalous": 0.1049
   },
   "inv:408": {
    "corpus_valid": 0.0032,
@@ -354,27 +355,27 @@
   },
   "inv:480": {
    "corpus_valid": 0.0163,
-   "lab_valid": 0.0319,
+   "lab_valid": 0.0321,
    "corpus_anomalous": 0.0889,
-   "lab_anomalous": 0.0047
+   "lab_anomalous": 0.0073
   },
   "inv:486": {
    "corpus_valid": 0.0775,
-   "lab_valid": 0.0881,
+   "lab_valid": 0.0877,
    "corpus_anomalous": 0.003,
-   "lab_anomalous": 0.032
+   "lab_anomalous": 0.0225
   },
   "inv:487": {
    "corpus_valid": 0.2116,
-   "lab_valid": 0.2116,
+   "lab_valid": 0.2117,
    "corpus_anomalous": 0.0219,
-   "lab_anomalous": 0.0308
+   "lab_anomalous": 0.0343
   },
   "inv:500": {
    "corpus_valid": 0.9068,
-   "lab_valid": 0.8478,
+   "lab_valid": 0.8474,
    "corpus_anomalous": 0.4404,
-   "lab_anomalous": 0.427
+   "lab_anomalous": 0.3863
   },
   "inv:503": {
    "corpus_valid": 0.0,
@@ -386,7 +387,7 @@
    "corpus_valid": 0.0008,
    "lab_valid": 0.0089,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0018
+   "lab_anomalous": 0.0
   },
   "inv:433": {
    "corpus_valid": 0.0,
@@ -402,12 +403,13 @@
   }
  },
  "error": {
-  "valid": 0.1978,
-  "anomalous": 0.5619
+  "valid": 0.1983,
+  "anomalous": 0.5455
  },
  "signatures": {
   "runs": [
    "calibrated-1",
+   "calibrated-2",
    "check-capture",
    "check-msc",
    "check-pstn",
@@ -418,8 +420,8 @@
    "sig3-capture",
    "sig3-clean"
   ],
-  "valid_flows": 3099,
-  "anomalous_flows": 2948,
+  "valid_flows": 3358,
+  "anomalous_flows": 3212,
   "estimated_cells": 126,
   "variants": {
    "basic": 143,
@@ -430,33 +432,33 @@
    "unavailable": 68,
    "cfu": 72,
    "cfb": 64,
-   "cfnr": 77,
+   "cfnr": 82,
    "hold-resume": 61,
    "dtmf": 75,
    "session-refresh": 77,
    "oir": 75,
    "acr-rejected": 87,
    "baoc": 107,
-   "baoc-announcement": 83,
+   "baoc-announcement": 90,
    "baic": 70,
-   "to-pstn": 92,
-   "from-pstn": 103,
+   "to-pstn": 96,
+   "from-pstn": 104,
    "to-cs": 73,
    "from-cs": 96,
-   "cs-to-pstn": 95,
+   "cs-to-pstn": 107,
    "emergency": 82,
    "conference": 79,
-   "pstn-to-cs": 92,
+   "pstn-to-cs": 105,
    "to-pstn-busy": 71,
-   "from-pstn-busy": 106,
+   "from-pstn-busy": 120,
    "to-pstn-decline": 86,
-   "from-pstn-decline": 93,
-   "to-pstn-cancel-ringing": 59,
-   "from-pstn-cancel-ringing": 123,
-   "to-pstn-unavailable": 83,
-   "from-pstn-unavailable": 101,
-   "to-pstn-callee-hangup": 169,
-   "from-pstn-callee-hangup": 141
+   "from-pstn-decline": 95,
+   "to-pstn-cancel-ringing": 65,
+   "from-pstn-cancel-ringing": 147,
+   "to-pstn-unavailable": 86,
+   "from-pstn-unavailable": 106,
+   "to-pstn-callee-hangup": 236,
+   "from-pstn-callee-hangup": 237
   },
   "anomalies": {
    "mtas-500": 63,
@@ -466,10 +468,10 @@
    "mtas-lost-ack": 29,
    "mtas-lost-bye": 34,
    "asli-no-answer": 92,
-   "asli-wrong-code": 96,
+   "asli-wrong-code": 116,
    "gtw-503": 24,
    "gtw-no-answer": 20,
-   "msc-500": 15,
+   "msc-500": 28,
    "ue-no-ack": 28,
    "ue-no-prack": 29,
    "ue-wrong-rack": 32,
@@ -488,10 +490,10 @@
    "ibcf-loss": 38,
    "capture-split": 533,
    "capture-one-way": 175,
-   "capture-split-one-way": 566,
-   "capture-cut-end": 191,
+   "capture-split-one-way": 607,
+   "capture-cut-end": 235,
    "capture-cut-start": 166,
-   "capture-cut-window": 184
+   "capture-cut-window": 330
   },
   "missing_variants": [],
   "missing_anomalies": []

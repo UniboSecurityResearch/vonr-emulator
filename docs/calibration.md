@@ -24,7 +24,7 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
    flows that cross each network function, that start at each network function (where the session enters the
    observed core: a P-CSCF, the GTW, the IBCF...), that contain each message identifier (181, 182, 183, INFO, UPDATE,
    PRACK, CANCEL, BYE, REFER, NOTIFY, SUBSCRIBE...) and each response code to INVITE; computed on the valid and on the
-   anomalous flows of the corpus, together with the share of the anomalous flows;
+   anomalous flows of the corpus;
 2. the **signatures** of the lab: the same features of the valid flows of every cell (variant, scope, group, setup)
    and of the anomalous flows of every anomaly, measured on the runs already exported (first
    `generate --uniform --anomalies 0` and `generate --uniform --anomalies 1`, about a thousand calls each); a cell with
@@ -39,9 +39,15 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
    way; the signature of an anomaly is measured on its flows weighted by the fitted mix of the variants, plus the
    main effects of the scope, group and setup of the calls it can hit (as the generator draws them: the anomaly
    first, then a call it can hit);
-5. the **share of the calls with an anomaly**: the one that gives the share of the anomalous flows of the corpus,
-   given how many anomalous flows an anomaly gives per call in the lab (more than one when the legs are split) and
-   how often it has no visible effect.
+5. the **share of the calls with an anomaly**: the one that gives the share of anomalous flows asked
+   (`--anomalous-share`, default 0.25), given how many anomalous flows an anomaly gives per call in the lab (more
+   than one when the legs are split) and how often it has no visible effect.
+
+The balance of the classes of the corpus is not calibrated: a corpus curated for validation has as many anomalous
+flows as its curators collected (the SIP-Classifier dataset has 10,000 valid and 8,344 anomalous flows), not the
+prevalence of the anomalies in an operational network, where they are a small part of the traffic. The calibration
+takes from the corpus what each class looks like, and the share of anomalous flows of a run is a choice: the one of
+the profile (`--anomalous-share` of the calibration) or `generate --anomalies` (share of the calls).
 
 The profile keeps the weights, the share of the anomalous calls, the features of the corpus next to those of the
 fitted mixture (the quality of the fit, feature by feature), the runs that gave the signatures, and the share of the

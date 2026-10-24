@@ -2,13 +2,13 @@
 """calibrate.py: a profile of the generator calibrated on a reference corpus of signalling flows (e.g. the dataset of
 the SIP-Classifier paper), from aggregate statistics only; and the comparison of a run with the corpus of a profile.
 
-    ./scripts/calibrate.py --dataset PATH [--name sip-classifier] [--runs RUN,...] [--reg 0.05]
+    ./scripts/calibrate.py --dataset PATH [--name sip-classifier] [--runs RUN,...] [--reg 0.05] [--anomalous-share 0.25]
     ./scripts/calibrate.py --compare RUN [--profile sip-classifier]
 
 PATH is a CSV with the columns "Signaling Flow" and "Class" (0 valid, 1 anomalous, 2 unknown), kept outside the
 repository. The script computes the share of the flows with each feature (imslab.features: network functions, first
-network function, messages, response codes to INVITE) among the valid and among the anomalous flows of the corpus,
-and the share of the anomalous flows. From the flows exported by the runs of the lab (lab/shared/runs/*/dataset/
+network function, messages, response codes to INVITE) among the valid and among the anomalous flows of the corpus.
+From the flows exported by the runs of the lab (lab/shared/runs/*/dataset/
 dialogs.csv, or the runs given) it measures the same features for the cells of the calls (variant, scope, group,
 setup) and for the anomalies, and finds the weights whose mixture is closest to the corpus:
 
@@ -19,8 +19,11 @@ setup) and for the anomalies, and finds the weights whose mixture is closest to 
   - anomalous flows: the weights of the anomalies and the scopes, groups and setups of the calls with an anomaly,
     fitted in turn in the same way: the features of an anomaly are measured on its flows weighted by the fitted mix
     of the variants, plus the main effects of the scope, group and setup of the call;
-  - the share of the calls with an anomaly: the share of the anomalous flows of the corpus over the share of the
-    planned anomalies that turned out visible.
+  - the share of the calls with an anomaly: the one that gives the share of anomalous flows asked (--anomalous-share),
+    given how many anomalous flows an anomaly gives per call and how often it has no visible effect. The balance of
+    the classes of the corpus is not calibrated: a corpus curated for validation (as the SIP-Classifier one) has as
+    many anomalous flows as its curators collected, not the prevalence of the anomalies in a network; the profile
+    records it for information only.
 
 The profile, profiles/<name>.json, holds the weights, the share of anomalous calls, the features of the corpus and of
 the fitted mixture, and the share of the corpus flows that cross network functions the lab does not have; it never
@@ -289,7 +292,8 @@ def calibrate(args):
     ks = features.keys()
     valid, anomalous, other = corpus_features(args.dataset)
     t_valid, t_anom = mean_vec(valid, ks), mean_vec(anomalous, ks)
-    share = len(anomalous) / max(1, len(valid) + len(anomalous))
+    corpus_share = len(anomalous) / max(1, len(valid) + len(anomalous))
+    share = args.anomalous_share
 
     names = args.runs.split(",") if args.runs else sorted(os.listdir(RUNS))
     rows, planned, used = load_runs(names)
@@ -331,8 +335,8 @@ def calibrate(args):
         "variants": pct(w["variants"]), "anomalies": pct(wa["anomalies"]),
         **{d: pct(w[d]) for d in DIMS},
         "anomalous": {d: pct(wa[d]) for d in DIMS},
-        "anomaly_fraction": round(fraction, 4),
-        "corpus": {"valid": len(valid), "anomalous": len(anomalous), "anomalous_share": round(share, 4),
+        "anomaly_fraction": round(fraction, 4), "anomalous_share": share,
+        "corpus": {"valid": len(valid), "anomalous": len(anomalous), "anomalous_share": round(corpus_share, 4),
                    "with_network_functions_not_in_the_lab": other},
         "features": {k: {"corpus_valid": round(t_valid[i], 4), "lab_valid": round(mix_v[i], 4),
                          "corpus_anomalous": round(t_anom[i], 4), "lab_anomalous": round(mix_a[i], 4)}
@@ -355,7 +359,8 @@ def calibrate(args):
     print(f"distance: valid {profile['error']['valid']}, anomalous {profile['error']['anomalous']}")
     for d in DIMS:
         print(f"{d}: valid {profile[d]}, anomalous {profile['anomalous'][d]}")
-    print(f"calls with an anomaly: {profile['anomaly_fraction']}")
+    print(f"calls with an anomaly: {profile['anomaly_fraction']} (anomalous flows: {share}; in the corpus "
+          f"{corpus_share:.3f}, not calibrated)")
     missing = profile["signatures"]["missing_variants"] + profile["signatures"]["missing_anomalies"]
     if missing:
         print(f"without signature (fewer than {MIN_SAMPLES} flows): {missing}")
@@ -376,8 +381,8 @@ def compare(args):
     share = sum(1 for r in rows if r["class"] == "1") / max(1, labelled)
     table(ks, [c_v, run_v, c_a, run_a], ["corpus 0", "run 0", "corpus 1", "run 1"])
     print(f"distance from the corpus of {prof['name']}: valid {distance(run_v, c_v):.4f}, anomalous "
-          f"{distance(run_a, c_a):.4f}; anomalous share {share:.3f} (corpus "
-          f"{prof['corpus'].get('anomalous_share', 0):.3f})")
+          f"{distance(run_a, c_a):.4f}; anomalous flows {share:.3f} (profile {prof.get('anomalous_share', '-')}, "
+          f"corpus {prof['corpus'].get('anomalous_share', 0):.3f})")
 
 
 def main():
@@ -386,6 +391,8 @@ def main():
     ap.add_argument("--name", default="sip-classifier")
     ap.add_argument("--runs", help="runs whose flows give the signatures (default: every exported run)")
     ap.add_argument("--reg", type=float, default=0.05, help="pull towards the weights of the independent profile")
+    ap.add_argument("--anomalous-share", type=float, default=0.25,
+                    help="share of anomalous flows of a calibrated run (the class balance of the corpus is not used)")
     ap.add_argument("--compare", metavar="RUN", help="compare the flows of a run with the corpus of --profile")
     ap.add_argument("--profile", default="sip-classifier")
     args = ap.parse_args()
