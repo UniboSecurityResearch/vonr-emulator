@@ -413,15 +413,15 @@ class Line:
             call.later(delay, self._ring, call)
 
     def _match(self, caller):
+        """The plan entry of an incoming call: of the same caller (when known), among the calls already started the
+        most recent one (an INVITE never arrives before its call starts, but an anomaly can delay it close to the
+        start of the next call of the same caller), otherwise the nearest one."""
         now = time.time()
-        best = None
-        for p in self.expect:
-            if abs(p["t"] - now) > 60:
-                continue
-            if p.get("from") and caller and p["from"] != caller:
-                continue
-            if best is None or abs(p["t"] - now) < abs(best["t"] - now):
-                best = p
+        cands = [p for p in self.expect if abs(p["t"] - now) <= 60
+                 and not (p.get("from") and caller and p["from"] != caller)]
+        started = [p for p in cands if p["t"] <= now + 1]
+        best = max(started, key=lambda p: p["t"]) if started else \
+            min(cands, key=lambda p: abs(p["t"] - now)) if cands else None
         if best:
             self.expect.remove(best)
         return best

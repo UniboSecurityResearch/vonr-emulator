@@ -35,6 +35,9 @@ from imslab import catalog  # noqa: E402
 SHARED = os.path.join(ROOT, "lab", "shared")
 RUNS = os.path.join(ROOT, "runs")              # the runs that are over
 FAULT_TAIL = 5                                 # seconds of the window of a fault after the end of its call
+# seconds the lines of a call with an anomaly stay reserved after its planned end: the window of its fault and the
+# delay an anomaly can cause (an application server that does not answer delays the call by the timeout of the S-CSCF)
+ANOMALY_TAIL = 15
 CONTROL = os.path.join(SHARED, "control")
 
 
@@ -151,9 +154,9 @@ def plan_calls(args, rnd, t0):
             dur = 14.0
         start, end = when, when + dur
         ck, tk = v["kind"]
-        # the lines of a call with an anomaly stay reserved until the end of the window of its fault, which matches
-        # the calls between the same numbers
-        tail = FAULT_TAIL if aname else 2
+        # the lines of a call with an anomaly stay reserved longer: its fault matches the calls between the same
+        # numbers, and the anomaly can delay it
+        tail = ANOMALY_TAIL if aname else 2
         parties = pick_parties(rnd, lines, v, scope, group, (start - 0.5, end + tail))
         if not parties:
             when += 0.5

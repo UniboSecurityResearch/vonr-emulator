@@ -88,3 +88,16 @@ def test_loop_survives_a_failing_callback():
     loop.call_later(0, lambda: seen.append(1))
     loop.run_once(0.01)
     assert seen == [1]
+
+
+def test_callee_plan_matching_prefers_the_call_already_started(monkeypatch):
+    import time
+    from imslab import ua
+    line = ua.Line.__new__(ua.Line)
+    now = 1000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    # a delayed INVITE of the call started 10 s ago, the next call of the same caller starts in 9 s
+    line.expect = [{"id": "c1", "t": now - 10, "from": "111"}, {"id": "c2", "t": now + 9, "from": "111"}]
+    assert line._match("111")["id"] == "c1"
+    # only a future entry: the nearest one
+    assert line._match("111")["id"] == "c2"
