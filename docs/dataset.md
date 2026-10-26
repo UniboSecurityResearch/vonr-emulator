@@ -27,7 +27,9 @@ A line (a 5G, CS or PSTN subscriber) takes part in one call at a time; the servi
 the callee) are active only while its lines are reserved for it. A call with an anomaly draws the anomaly first, then
 a variant, scope, group and setup that the anomaly can hit (a fault of the GTW needs a call towards the PSTN, a fault
 of the IBCF a call between operators or of a roamer, a lost PRACK a call with reliable provisional responses...): the
-anomalies of a run follow the weights of its profile.
+anomalies of a run follow the weights of its profile. Only the anomalies that some variant of the profile allows are
+drawn, and when the scopes and setups of the profile do not allow the anomaly on the variant drawn, any scope, group
+and setup that allows it is taken.
 
 ## Variants
 
