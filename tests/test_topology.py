@@ -34,11 +34,13 @@ def test_generated_files_up_to_date():
 def test_catalogue():
     roles = {r.name for r in t.ROLES}
     for name, a in catalog.ANOMALIES.items():
-        assert a["where"] in ("nf", "ue", "net", "capture"), name
-        if a["where"] in ("nf", "net"):
+        assert a["where"] in ("nf", "ue", "net", "process", "link", "config"), name
+        if a["where"] in ("nf", "net", "process", "link"):
             assert a["role"] in roles, name
-        if a["where"] == "capture":
-            assert set(a["capture"]) <= {"split", "one_way", "cut"}, name
+        if a["where"] == "link":
+            assert a.get("fragments") or a["src"] in roles, name
+        # every anomaly can hit some call
+        assert any(catalog.compatible(name, v) for v in catalog.VARIANTS), name
     kinds = {"ims", "cs", "pstn", "psap", "conf"}
     for name, v in catalog.VARIANTS.items():
         assert set(v["kind"]) <= kinds, name

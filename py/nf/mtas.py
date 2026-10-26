@@ -43,6 +43,11 @@ class Mtas(b2bua.B2bua):
     name = "mtas"
 
     def route(self, call):
+        loop = self.faults.loops.pop(call.req.call_id, None) if self.faults else None
+        if loop and call.odi_route:
+            # fault "loop" (a misconfigured iFC chain): the session goes back to the S-CSCF without the original
+            # dialog identifier, as a new request
+            return self.connect(call, call.req.ruri, next_hop=s.uri_hostport(s.uri_of(call.odi_route[0])))
         served = s.number_of(call.served)
         call.data["svc"] = svc = services(served) if served else {}
         call.data["served"] = served

@@ -332,6 +332,10 @@ class B2bua:
             call.a.state = "confirmed"
             leg.pending_ack_cseq = resp.cseq
             self._relay_response(call, call.a, call.a.invite, resp)
+            # fault "release" (imslab.faults): the network releases the answered call
+            rel = self.faults.releases.pop(call.req.call_id, None) if self.faults else None
+            if rel and not getattr(leg, "suppress", False):
+                call.later(float(rel.get("after", 2.0)), self.hangup, call, rel.get("reason") or "Q.850;cause=16")
             return
         # final failure
         leg.state = "terminated"

@@ -202,6 +202,7 @@ class Ibcf:
         self.peer_ips = set(self.peers.values())
         self.send = send                 # send(side, data, (ip, port)), side "in" or "out"
         self.faults = None
+        self.forgotten = {}              # Call-ID of a call whose state is lost (fault "forget") -> time
         self.rejected = {}               # branch of an INVITE answered here with a final response -> time
         self.nets = [env["LAB_NETWORK"], env["UE_IPV4_IMS"]]
         self.thig = None
@@ -287,6 +288,8 @@ class Ibcf:
             self.response(msg, src)
 
     def request(self, msg, src, conn=None):
+        if msg.call_id in self.forgotten:
+            return
         if msg.method == "ACK" and msg.branch in self.rejected:
             return
         from_peer = src[0] in self.peer_ips
@@ -304,16 +307,20 @@ class Ibcf:
         mf = int(mf) if mf.isdigit() else 70
         if mf <= 0:
             return self.reply(msg, src, 483, "Too Many Hops", conn)
+        forget = False
         if self.faults and msg.method == "INVITE" and not msg.to_tag:
-            # injected faults (imslab.faults): a border policy that rejects the session, or a border that does not
-            # answer; the matching is done before the THIG tokens are opened (caller and callee numbers only)
-            f = self.faults.active(msg, ("reply", "drop"))
+            # injected faults (imslab.faults): a border policy that rejects the session, a border that does not
+            # answer, or one that loses the state of the call after forwarding its INVITE; the matching is done
+            # before the THIG tokens are opened (caller and callee numbers only)
+            f = self.faults.active(msg, ("reply", "drop", "forget"))
             if f:
                 self.faults.note(f, msg)
+                forget = f["type"] == "forget"
                 if f["type"] == "reply":
                     self.transmit(self.side(src), msg.response(100).to_bytes(), msg.top_via_addr() or src, conn)
                     return self.reply(msg, src, int(f.get("code", 403)), f.get("reason") or "Forbidden", conn)
-                return
+                if not forget:
+                    return
         msg.set("Max-Forwards", str(mf - 1))
         if msg.method == "INVITE":
             # 100 Trying of its own, as the border elements of the operators (stateful towards the 100s: the
@@ -379,9 +386,13 @@ class Ibcf:
             f"-> {dest[0]}:{dest[1]}{'/tcp' if proto == 'TCP' else ''}"
             + (f" (THIG: {hidden} entries hidden)" if hidden else ""))
         self.transmit(out, msg.to_bytes(), dest, "tcp" if proto == "TCP" else None)
+        if forget:
+            now = time.time()
+            self.forgotten = {c: t for c, t in self.forgotten.items() if now - t < 120}
+            self.forgotten[msg.call_id] = now
 
     def response(self, msg, src):
-        if msg.code == 100:
+        if msg.code == 100 or msg.call_id in self.forgotten:
             return
         from_peer = src[0] in self.peer_ips
         if from_peer and self.thig:

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # restart-nf.sh: restarts network functions of the lab after a change of their code or configuration (development)
-#   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn (default:
-#                                      all of them);
+#   ./scripts/restart-nf.sh [role...]   Python: ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn, rtpengine
+#                                      (its media watchdog) (default: all of them);
 #                                      OpenSIPS: pcscf icscf scscf (a restarted S-CSCF or P-CSCF forgets the
 #                                      registrations: restart ue and roam as well)
 # The folders of the devices are written again from nf/ and py/ (scripts/genlab.py --devices) and copied into the
 # running devices before the restart, as Kathara does when a device starts.
 source "$(dirname "$0")/lib.sh"
 roles=("$@")
-((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn)
+((${#roles[@]})) || roles=(ue roam mtas asli mrf gtw msc ibcf ecscf bccas atcf pstn rtpengine)
 python3 "$ROOT_DIR/scripts/genlab.py" --devices > /dev/null || die "genlab.py --devices failed"
 # push <device>: lab/<device>/ into / of the running device
 push() {
@@ -21,6 +21,7 @@ ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
 for r in "${roles[@]}"; do
 	prog=$r
 	[[ $r == ue || $r == roam ]] && prog=ue_agent
+	[[ $r == rtpengine ]] && prog=media_watchdog
 	# the devices of the role that the lab has (e.g. <op>_roam only in the networks visited by roamers)
 	devs=$([[ $r == pstn ]] && echo pstn || for o in $ops; do
 		grep -q "^${o}_$r\[" "$LAB_DIR/lab.conf" && echo "${o}_$r"

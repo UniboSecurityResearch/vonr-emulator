@@ -19,6 +19,7 @@ for op in $ops; do
 	done
 	check "${op}_gnb" "NG Setup" "grep -q 'NG Setup procedure is successful' /var/log/nr-gnb.log"
 	for nf in pcscf icscf scscf; do check "${op}_$nf" "OpenSIPS" "pgrep -x opensips"; done
+	check "${op}_rtpengine" "media watchdog" "pgrep -f '^python3 -u /opt/lab/py/nf/media_watchdog.py'"
 	check "${op}_hss" "PyHSS" "pgrep -f hssService.py"
 	for nf in mtas asli mrf gtw msc ibcf ecscf bccas atcf; do
 		check "${op}_$nf" "$nf.py" "pgrep -f '^python3 -u /opt/lab/py/nf/$nf.py'"

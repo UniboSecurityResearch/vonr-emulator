@@ -90,12 +90,22 @@ def realize(vname, scope, group, setup="precondition"):
         group = "none"
     return scope, group, setup
 
-# Anomalies. where: "nf" a fault of a Python network function (faults.json: role of the device, type and
-# parameters), "ue" a fault of the caller ("caller") or of the callee ("callee") equipment, "net" netem on the
-# interfaces of a network function for the window of the call, "capture" a part of the session that the probes do
-# not see (applied to the flows by the exporter). role: the network function the call must cross (by
-# its variant) for the anomaly to make sense; callee: the kind of callee it needs; xop_only: calls between operators;
-# needs: the setup the call must have ("100rel": reliable provisional responses, "precondition").
+# Anomalies, all of them behaviours of the network of the lab. where:
+#   "nf"       a fault of a Python network function (faults.json: role of the device, type and parameters);
+#   "ue"       a fault of the caller ("caller") or of the callee ("callee") equipment (ua_fault of the plan);
+#   "net"      netem on the interfaces of a network function for the window of the call;
+#   "process"  the processes of a network function suspended (freeze: seconds) or killed and started again
+#              without their state (restart) during the call;
+#   "link"     the packets that a network function receives from another one (src: its role) dropped for a window
+#              (both: in the two directions; fragments: the IP fragments it receives, i.e. the SIP messages larger
+#              than the MTU sent over UDP);
+#   "config"   a misconfiguration for the window of the call (dns: the DNS of the operator of the caller does not
+#              resolve the IMS domain of the operator of the callee).
+# role: the network function the call must cross (by its variant) for the anomaly to make sense; callee: the kind of
+# callee it needs; xop_only: calls between operators or of a roaming party; inter_only: calls between subscribers of
+# two operators; needs: the setup the call must have ("100rel": reliable provisional responses, "precondition");
+# answered: the call must be answered.
+WINDOW = 8.0          # seconds of the windows of the process and link anomalies
 ANOMALIES = {
     "mtas-500":          {"w": 5, "where": "nf", "role": "mtas", "fault": {"type": "reply", "code": 500}},
     "mtas-503":          {"w": 3, "where": "nf", "role": "mtas", "fault": {"type": "reply", "code": 503,
@@ -133,39 +143,80 @@ ANOMALIES = {
     "icscf-delay":       {"w": 2, "where": "net", "role": "icscf", "netem": "delay 1800ms 200ms"},
     "pcscf-loss":        {"w": 2, "where": "net", "role": "pcscf", "netem": "loss 40%"},
     "ibcf-loss":         {"w": 2, "where": "net", "role": "ibcf", "netem": "loss 50%", "xop_only": True},
-    # the probe does not see the whole session (lower-layer issues of the capture): the signalling of the network is
-    # regular, its flows are not (imslab.flows.degrade, applied by the exporter)
-    "capture-split":     {"w": 2, "where": "capture", "capture": {"split": True}},
-    "capture-one-way":   {"w": 2, "where": "capture", "capture": {"one_way": True}},
-    "capture-split-one-way": {"w": 1, "where": "capture", "capture": {"split": True, "one_way": True}},
-    "capture-cut-end":   {"w": 2, "where": "capture", "capture": {"cut": "end"}},
-    "capture-cut-start": {"w": 1, "where": "capture", "capture": {"cut": "start"}},
-    "capture-cut-window": {"w": 1, "where": "capture", "capture": {"cut": "window"}},
+    # a network function that loses the state of one call after forwarding its INVITE (a software fault): it
+    # ignores every later message of that call
+    "mtas-forget":       {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "forget"}},
+    "gtw-forget":        {"w": 1, "where": "nf", "role": "gtw", "fault": {"type": "forget"}, "callee": "pstn"},
+    "ibcf-forget":       {"w": 1, "where": "nf", "role": "ibcf", "fault": {"type": "forget"}, "xop_only": True},
+    # the network releases an answered call (credit exhausted, duration limit, failed session refresh): BYE of the
+    # MTAS on both legs
+    "mtas-release":      {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "release", "after": 2.0},
+                          "answered": True},
+    # misconfiguration of the iFC chain: the MTAS sends the session back without the original dialog identifier,
+    # the S-CSCF applies the iFCs again, until Max-Forwards runs out
+    "mtas-loop":         {"w": 1, "where": "nf", "role": "mtas", "fault": {"type": "loop"}},
+    # processes of a network function suspended (a hang, an overload) or killed and started again without state
+    "scscf-freeze":      {"w": 2, "where": "process", "role": "scscf", "freeze": WINDOW},
+    "icscf-freeze":      {"w": 1, "where": "process", "role": "icscf", "freeze": WINDOW},
+    "mtas-freeze":       {"w": 2, "where": "process", "role": "mtas", "freeze": WINDOW},
+    "mtas-restart":      {"w": 2, "where": "process", "role": "mtas", "restart": True},
+    "gtw-restart":       {"w": 1, "where": "process", "role": "gtw", "restart": True, "callee": "pstn"},
+    "ibcf-restart":      {"w": 1, "where": "process", "role": "ibcf", "restart": True, "xop_only": True},
+    # links between network functions: one direction lost (asymmetric routing, a firewall), both directions (a
+    # link down), the IP fragments dropped by a firewall (SIP over UDP larger than the MTU)
+    "oneway-scscf-mtas": {"w": 2, "where": "link", "role": "mtas", "src": "scscf"},
+    "oneway-mtas-scscf": {"w": 2, "where": "link", "role": "scscf", "src": "mtas"},
+    "oneway-icscf-scscf": {"w": 1, "where": "link", "role": "scscf", "src": "icscf"},
+    "linkdown-scscf-mtas": {"w": 1, "where": "link", "role": "mtas", "src": "scscf", "both": True},
+    "linkdown-ipx":      {"w": 1, "where": "link", "role": "ibcf", "src": "ibcf", "both": True, "xop_only": True},
+    "fragments-scscf":   {"w": 1, "where": "link", "role": "scscf", "fragments": True},
+    "fragments-mtas":    {"w": 1, "where": "link", "role": "mtas", "fragments": True},
+    # the UE loses the radio coverage during the call: no more RTP and no answer to the requests; the P-CSCF
+    # releases the session when RTPEngine sees no media from it (media_watchdog.py)
+    "ue-radio-loss":     {"w": 2, "where": "ue", "side": "caller", "ua_fault": {"radio_loss": 1.0},
+                          "answered": True},
+    # the DNS of the operator of the caller loses the records of the IMS domain of the operator of the callee
+    "dns-missing-peer":  {"w": 1, "where": "config", "dns": True, "xop_only": True, "inter_only": True},
 }
 
 # variants whose call does not reach the callee's network functions (rejected at the originating side)
 ORIG_ONLY = {"baoc", "baoc-announcement"}
 
 
+def crosses(role, vname):
+    """Whether a call of the variant crosses a network function of the role."""
+    ck, tk = VARIANTS[vname]["kind"]
+    if role in ("mtas", "asli", "pcscf", "scscf", "icscf") and "ims" not in (ck, tk):
+        return False
+    # the I-CSCF: the terminating side of a call towards a subscriber of an operator
+    if role == "icscf" and (tk not in ("ims", "cs") or vname in ORIG_ONLY):
+        return False
+    # an emergency session goes from the P-CSCF to the E-CSCF, without S-CSCF and application servers
+    if "psap" in (ck, tk) and role in ("mtas", "asli", "scscf", "icscf", "ibcf"):
+        return False
+    return not ((role == "gtw" and "pstn" not in (ck, tk)) or (role == "msc" and "cs" not in (ck, tk)))
+
+
 def compatible(aname, vname, scope=None, setup=None):
     """Whether the anomaly can hit a call of the variant (and of the scope and setup, when given): the network
     function it needs is crossed, the equipment it needs answers, the messages it needs are exchanged."""
     a, (ck, tk) = ANOMALIES[aname], VARIANTS[vname]["kind"]
-    role = a.get("role")
     if a.get("callee") and tk != a["callee"]:
         return False
     # the IBCFs: calls between operators and calls of roaming parties
     if a.get("xop_only") and (scope == "local" or not VARIANTS[vname].get("xop") and "ims" not in (ck, tk)):
         return False
+    # the DNS of the caller resolves the domain of another operator: calls between subscribers of two operators
+    if a.get("inter_only") and (scope not in (None, "inter") or not VARIANTS[vname].get("xop")
+                                or "ims" not in (ck, tk) or "pstn" in (ck, tk)):
+        return False
+    if a.get("answered") and (vname in EXPECT or vname == "cfb" or "psap" in (ck, tk)):
+        return False
     if setup and ((a.get("needs") == "100rel" and setup == "no-100rel")
                   or (a.get("needs") == "precondition" and setup != "precondition")):
         return False
-    if role in ("mtas", "asli", "pcscf", "scscf", "icscf") and "ims" not in (ck, tk):
-        return False
-    # an emergency session goes from the P-CSCF to the E-CSCF, without S-CSCF and application servers
-    if "psap" in (ck, tk) and role in ("mtas", "asli", "scscf", "icscf", "ibcf"):
-        return False
-    if (role == "gtw" and "pstn" not in (ck, tk)) or (role == "msc" and "cs" not in (ck, tk)):
+    # the network functions it needs: the one it hits and, for a link, the other end
+    if not all(crosses(r, vname) for r in (a.get("role"), a.get("src")) if r):
         return False
     if a["where"] == "ue":
         # faults of the equipments: calls that are answered by a 5G subscriber

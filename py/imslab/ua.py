@@ -14,7 +14,8 @@ Plan entries (JSON, written by the generator):
   callee: {"id", "t", "role": "callee", "line", "from": <number or "">, "answer": "accept"|"busy"|"decline"|
            "noanswer"|"unavailable"|"reject", "code", "ring": <s>, "talk": <s>, "hangup", "ua_fault": {...}}
 ua_fault (anomalies of the user equipment): no_ack, no_prack, no_update, double_bye, no_bye_response,
-  bye_before_ack, wrong_rack, malformed_sdp, cancel_after_answer, no_answer_prack (UAS: never answers the PRACK).
+  bye_before_ack, wrong_rack, malformed_sdp, cancel_after_answer, no_answer_prack (UAS: never answers the PRACK),
+  radio_loss (seconds after the answer: the UE leaves the coverage, no more media and no answer to the requests).
 Every call writes "call" events to the log: plan id, Call-ID, role, final code, times.
 """
 import os
@@ -330,6 +331,16 @@ class Line:
             call.later(1.0, self._conf_refer, call, p["invite"])
         if (p.get("hangup") or "caller") == call.role:
             call.later(talk, self._bye, call)
+        if call.fault.get("radio_loss") is not None:
+            call.later(float(call.fault["radio_loss"]), self._radio_loss, call)
+
+    def _radio_loss(self, call):
+        """ua_fault radio_loss: the UE leaves the radio coverage; the network notices it from the lack of media."""
+        if call.ended:
+            return
+        call.lost = True
+        call.log("radio_loss")
+        call.end("radio_loss", 0)
 
     def _reinvite(self, call, direction):
         if call.ended or call.state != "confirmed":
@@ -513,6 +524,8 @@ class Line:
 
     # ------------------------------------------------------------ in the dialog
     def in_dialog(self, call, req, stx):
+        if getattr(call, "lost", False):
+            return                      # out of coverage: nothing reaches the UE
         m = req.method
         if m == "ACK":
             if call.role == "callee":
@@ -684,7 +697,7 @@ class Endpoint:
     def on_stray_response(self, resp):
         call = self.dialogs.get((resp.call_id, resp.from_tag))
         if call and resp.method == "INVITE" and resp.code < 300 and getattr(call, "ack", None) and \
-                not call.fault.get("no_ack"):
+                not call.fault.get("no_ack") and not getattr(call, "lost", False):
             self.stack.request(call.ack.copy(), call.dlg.dest(), None)
 
     # ------------------------------------------------------------ plan

@@ -134,7 +134,7 @@ def plan_calls(args, rnd, t0):
     # the weights actually used, in the plan (the calibration weighs the flows of a run by them)
     args.weights_used = dict(dims, variants=dict(zip(vnames, vweights)), anomalies=args.anomaly_weights,
                              anomalous=adims)
-    calls, faults, mmtel, net = [], [], {}, []
+    calls, faults, mmtel, windows = [], [], {}, []
     when = t0
     n = 0
     attempts = 0
@@ -210,7 +210,8 @@ def plan_calls(args, rnd, t0):
                 call["anomaly_nf"] = dev
                 f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + FAULT_TAIL,
                          caller=caller if not ce.get("anonymous") else "", callee=callee)
-                if a["role"] == "mtas":
+                # a loop matches every pass of the session through the MTAS, whatever its session case
+                if a["role"] == "mtas" and a["fault"]["type"] != "loop":
                     f["sescase"] = rnd.choice(["orig", "term"]) if vname not in catalog.ORIG_ONLY else "orig"
                     if f["sescase"] == "term" and op != call["term_op"]:
                         f["sescase"] = "orig"
@@ -219,18 +220,14 @@ def plan_calls(args, rnd, t0):
                 target = ce if a["side"] == "caller" else te
                 target["ua_fault"] = a["ua_fault"]
                 call["anomaly_nf"] = target["device"]
-            elif a["where"] == "capture":
-                call["anomaly_nf"] = "probe"
             else:
-                op = pick_op(rnd, a["role"], call, ck, tk)
-                dev = f"{op}_{a['role']}"
-                call["anomaly_nf"] = dev
-                net.append({"call": cid, "device": dev, "netem": a["netem"], "start": start + 0.2,
-                            "end": start + min(dur, 6.0)})
+                w = window(rnd, aname, a, call, ck, tk, start, end, dur)
+                call["anomaly_nf"] = " ".join(w["devices"])
+                windows.append(w)
         call["entries"] = entries
         calls.append(call)
         when += rnd.expovariate(args.rate / 60.0)
-    return calls, faults, mmtel, net
+    return calls, faults, mmtel, windows
 
 
 def draw_call(rnd, args, vnames, vweights, dims, adims, anames):
@@ -294,6 +291,97 @@ def pick_op(rnd, role, call, ck, tk):
     return rnd.choice(cands or list(t.OPERATORS))
 
 
+NF_ADDR = {}                                   # (operator, role) -> addresses of the network function
+for _ip, (_op, _role, _nf) in t.nf_map().items():
+    NF_ADDR.setdefault((_op, _role), []).append(_ip)
+OPENSIPS = ("pcscf", "icscf", "scscf")
+
+
+def processes(role):
+    """pkill arguments that select the processes of the network function of a role."""
+    return "-x opensips" if role in OPENSIPS else f"-f '^python3 -u /opt/lab/py/nf/{role}.py'"
+
+
+def nf(op, role):
+    """[operator, NF identifier of the dataset] of a network function."""
+    return [op, t.NF_IDS.get(role, role.upper())]
+
+
+def window(rnd, aname, a, call, ck, tk, start, end, dur):
+    """The window of an anomaly of the network (netem, process, link, config) of a call: the devices it acts on,
+    when, the commands to apply and to revert, and the messages it can hit in that window ("match": steps of the
+    flows from src and/or to dst; "between": the calls between two operators), for the labels of the other calls."""
+    w = {"call": call["id"], "anomaly": aname, "kind": a["where"]}
+    where = a["where"]
+    if where == "config":
+        # the DNS of the operator of the caller loses the records of the domain of the operator of the callee
+        op, peer = call["orig_op"], call["term_op"]
+        zone = f"/etc/bind/sip_zone.{t.ims_domain(peer)}"
+        # named reloads a zone only if its file is newer than the one it loaded: one second newer each time
+        domain = t.ims_domain(peer)
+        w.update(devices=[f"{op}_dns"], start=start - 0.5, end=end + 2, between=[op, peer], key=f"{op}_dns {zone}",
+                 apply=[[f"{op}_dns", f"m=$(stat -c %Y {zone}); cp {zone} {zone}.lab && sed -i -e '/^entry/d' "
+                                      f"-e '/^_sip/d' -e '/NAPTR/d' {zone} && touch -d @$((m+1)) {zone} && "
+                                      f"rndc reload {domain}"]],
+                 revert=[[f"{op}_dns", f"m=$(stat -c %Y {zone}); mv {zone}.lab {zone} && touch -d @$((m+1)) {zone} && "
+                                       f"rndc reload {domain}"]])
+        return w
+    role = a["role"]
+    op = pick_op(rnd, role, call, ck, tk)
+    dev = f"{op}_{role}"
+    at = start + round(rnd.uniform(0.0, 1.5), 2)
+    if where == "net":
+        w.update(devices=[dev], start=start + 0.2, end=start + min(dur, 6.0), match=[{"src": nf(op, role)},
+                                                                                     {"dst": nf(op, role)}],
+                 netem=a["netem"], key=f"netem {dev}")
+    elif where == "process" and a.get("freeze"):
+        w.update(devices=[dev], start=at, end=at + a["freeze"], match=[{"src": nf(op, role)}, {"dst": nf(op, role)}],
+                 apply=[[dev, f"pkill -STOP {processes(role)}"]], revert=[[dev, f"pkill -CONT {processes(role)}"]],
+                 key=f"freeze {dev}")
+    elif where == "process":
+        # killed: the supervisor of the device (lab_supervise) starts it again in about 2 s, without its state
+        w.update(devices=[dev], start=at, end=at + 3.0, match=[{"src": nf(op, role)}, {"dst": nf(op, role)}],
+                 apply=[[dev, f"pkill -9 {processes(role)}"]], revert=[])
+    else:
+        # link: the receiving devices drop (tc ingress) what they get from the other end, or the IP fragments
+        prio = 10 + int(call["id"][1:]) % 40000          # the filters of this window (tc priority)
+        if a.get("fragments"):
+            ends = [(dev, None, op, role)]
+        else:
+            src_role = a["src"]
+            if src_role == role:
+                # the two IBCFs of the call on ipx
+                ops = [o for o in (call["orig_op"], call["term_op"]) if o in t.OPERATORS]
+                visited = [r.split("@")[1] for r in call["roaming"].split()]
+                pair = list(dict.fromkeys(visited + ops))[:2]
+                if len(pair) < 2:
+                    pair = [op, rnd.choice([o for o in t.OPERATORS if o != op])]
+                ends = [(f"{pair[0]}_{role}", (pair[1], src_role), pair[0], role)]
+            else:
+                ends = [(dev, (op, src_role), op, role)]
+            if a.get("both"):
+                ends += [(f"{s_op}_{s_role}", (r_op, r_role), s_op, s_role) for _d, (s_op, s_role), r_op, r_role
+                         in list(ends)]
+        apply, revert, match = [], [], []
+        for d, src, r_op, r_role in ends:
+            if src:
+                rules = " ".join(f"tc filter add dev $d parent ffff: protocol ip prio {prio} u32 match ip src {ip}/32 "
+                                 f"action drop;" for ip in NF_ADDR[src])
+                match.append({"src": nf(*src), "dst": nf(r_op, r_role)})
+            else:
+                # the IP fragments but the last one (More Fragments flag): the datagram is never reassembled
+                rules = f"tc filter add dev $d parent ffff: protocol ip prio {prio} u32 match u16 0x2000 0x2000 at 6 " \
+                        f"action drop;"
+                match.append({"dst": nf(r_op, r_role)})
+            apply.append([d, "for d in $(ls /sys/class/net | grep ^eth); do tc qdisc add dev $d handle ffff: ingress "
+                             f"2>/dev/null; {rules} done"])
+            revert.append([d, "for d in $(ls /sys/class/net | grep ^eth); do "
+                              f"tc filter del dev $d parent ffff: prio {prio} 2>/dev/null; done"])
+        w.update(devices=list(dict.fromkeys(d for d, *_ in ends)), start=at, end=at + catalog.WINDOW, match=match,
+                 apply=apply, revert=revert)
+    return w
+
+
 def write_json(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -305,13 +393,19 @@ def sh(cmd):
     return subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
 
 
+def dexec(device, script):
+    """A bash script in a device of the lab (docker exec on its container, scripts/lib.sh)."""
+    return subprocess.run(["bash", "-c", 'source scripts/lib.sh && kexec "$0" bash -c "$1"', device, script],
+                          cwd=ROOT, capture_output=True, text=True)
+
+
 def netem(device, args):
     """netem on every interface of a device (args None: removed)."""
     if args:
         script = f"for d in $(ls /sys/class/net | grep ^eth); do tc qdisc replace dev $d root netem {args}; done"
     else:
         script = "for d in $(ls /sys/class/net | grep ^eth); do tc qdisc del dev $d root 2>/dev/null; done"
-    return sh(f"source scripts/lib.sh && ksh {device} '{script}'")
+    return dexec(device, script)
 
 
 def main():
@@ -346,7 +440,7 @@ def main():
     for d in ("plan", "events", "pcap"):
         os.makedirs(os.path.join(run_dir, d), exist_ok=True)
     t0 = time.time() + 10
-    calls, faults, mmtel, net = plan_calls(args, rnd, t0)
+    calls, faults, mmtel, windows = plan_calls(args, rnd, t0)
     li = []
     for op in t.OPERATORS:
         subs = [m for _i, _imsi, m, _ip in t.subscribers(op)]
@@ -360,26 +454,27 @@ def main():
     meta = {"run": run, "seed": seed, "created": time.time(), "t0": t0,
             "args": {k: x for k, x in vars(args).items() if k not in ("weights_used", "anomaly_weights")},
             "weights": args.weights_used, "calls": calls,
-            "faults": faults, "netem": net, "mmtel": mmtel, "li_targets": li,
+            "faults": faults, "windows": windows, "mmtel": mmtel, "li_targets": li,
             "operators": {op: {"name": o["name"], "plmn": f"{o['mcc']}/{o['mnc']}", "domain": t.ims_domain(op)}
                           for op, o in t.OPERATORS.items()}}
     write_json(os.path.join(run_dir, "plan.json"), meta)
     end = max(c["end"] for c in calls) if calls else t0
     an = sum(1 for c in calls if c["anomaly"])
-    print(f"run {run}: {len(calls)} calls ({an} with an anomaly), {len(faults)} faults, {len(net)} netem windows, "
+    print(f"run {run}: {len(calls)} calls ({an} with an anomaly), {len(faults)} faults, {len(windows)} windows of network anomalies, "
           f"{round((end - t0) / 60, 1)} min, seed {seed}")
     if args.plan_only:
         return
     try:
-        execute(args, run, run_dir, end, faults, mmtel, li, net)
+        execute(args, run, run_dir, end, faults, mmtel, li, windows)
     finally:
         if args.stop_lab:
             print("stopping the lab (kathara lclean)")
             subprocess.run(["kathara", "lclean", "-d", os.path.join(ROOT, "lab")], cwd=ROOT)
 
 
-def execute(args, run, run_dir, end, faults, mmtel, li, net):
-    """The run of a plan: control files, captures, netem windows, end of the run, export, move to runs/."""
+def execute(args, run, run_dir, end, faults, mmtel, li, windows):
+    """The run of a plan: control files, captures, windows of the network anomalies, end of the run, export, move
+    to runs/."""
     os.makedirs(CONTROL, exist_ok=True)
     write_json(os.path.join(CONTROL, "mmtel.json"), mmtel)
     write_json(os.path.join(CONTROL, "faults.json"), faults)
@@ -388,22 +483,38 @@ def execute(args, run, run_dir, end, faults, mmtel, li, net):
     print(r.stdout.strip() or r.stderr.strip())
     with open(os.path.join(CONTROL, "run"), "w") as f:
         f.write(run)
-    # transport anomalies in their windows
-    actions = sorted([(w["start"], w["device"], w["netem"]) for w in net] + [(w["end"], w["device"], None)
-                                                                             for w in net], key=lambda x: x[0])
-    active = {}
+    # network anomalies in their windows: applied at the start, reverted at the end (the windows with the same key -
+    # netem or freeze of a device, a DNS zone - counted, so that overlapping ones apply once and end with the last)
+    actions = sorted([(w["start"], 0, i) for i, w in enumerate(windows)] +
+                     [(w["end"], 1, i) for i, w in enumerate(windows)])
+    active, pending = {}, set()
     try:
-        for when, dev, arg in actions:
+        for when, closing, i in actions:
             delay = when - time.time()
             if delay > 0:
                 time.sleep(delay)
-            if arg:
-                active[dev] = active.get(dev, 0) + 1
-                netem(dev, arg)
+            w = windows[i]
+            key = w.get("key")
+            if not closing:
+                pending.add(i)
+                if key:
+                    active[key] = active.get(key, 0) + 1
+                    if active[key] > 1:
+                        continue
+                if w["kind"] == "net":
+                    netem(w["devices"][0], w["netem"])
+                for dev, script in w.get("apply", []):
+                    dexec(dev, script)
             else:
-                active[dev] -= 1
-                if active[dev] == 0:
-                    netem(dev, None)
+                pending.discard(i)
+                if key:
+                    active[key] -= 1
+                    if active[key] > 0:
+                        continue
+                if w["kind"] == "net":
+                    netem(w["devices"][0], None)
+                for dev, script in w.get("revert", []):
+                    dexec(dev, script)
         remaining = end + 20 - time.time()
         while remaining > 0:
             print(f"  waiting for the end of the run ({int(remaining)} s)", end="\r", flush=True)
@@ -411,8 +522,12 @@ def execute(args, run, run_dir, end, faults, mmtel, li, net):
             remaining = end + 20 - time.time()
         print()
     finally:
-        for dev in active:
-            netem(dev, None)
+        for i in pending:
+            w = windows[i]
+            if w["kind"] == "net":
+                netem(w["devices"][0], None)
+            for dev, script in w.get("revert", []):
+                dexec(dev, script)
         write_json(os.path.join(CONTROL, "faults.json"), [])
         # the run is over: the devices stop writing its events
         with open(os.path.join(CONTROL, "run"), "w") as f:

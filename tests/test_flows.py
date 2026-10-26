@@ -88,24 +88,37 @@ def test_features():
     assert n == 2 and mean["nf:GTW"] == 0.5 and mean["inv:200"] == 0.5
 
 
-def test_capture_anomalies():
-    import random
-    st = [(1, "PCSCF", "SCSCF", "I", "a", "a", "c1"), (2, "SCSCF", "PCSCF", "T", "a", "a", "c1"),
-          (3, "SCSCF", "MTAS", "I", "a", "a", "c1"), (4, "MTAS", "SCSCF", "I", "a", "a", "c2"),
-          (5, "SCSCF", "MTAS", "T", "a", "a", "c2"), (6, "MTAS", "SCSCF", "A", "a", "a", "c2")]
-    rnd = random.Random(1)
-    assert [flows.flow_string(p) for p in flows.degrade(st, {"split": True}, rnd)] == [
-        "PCSCF,SCSCF,I:SCSCF,PCSCF,T:SCSCF,MTAS,I", "MTAS,SCSCF,I:SCSCF,MTAS,T:MTAS,SCSCF,A"]
-    end = flows.degrade(st, {"cut": "end"}, rnd)
-    assert len(end) == 1 and 1 <= len(end[0]) <= 3 and end[0] == st[:len(end[0])]
-    # the probe picks the session up at a later INVITE
-    for cut in ("start", "window"):
-        part = flows.degrade(st, {"cut": cut}, rnd)[0]
-        assert part[0][3] == "I" and part[0] in st[1:] and len(part) >= 2
-    one_way = flows.degrade(st, {"one_way": True}, rnd)
-    assert len(one_way) == 1 and len(one_way[0]) < len(st)
-    # the parts without an INVITE are not flows
-    assert flows.degrade([st[1]], {"split": True}, rnd) == []
+def test_exposure_to_the_window_of_a_network_anomaly():
+    import export
+    st = [(10.0, "SCSCF", "MTAS", "I", "a", "a", "c1"), (10.1, "MTAS", "SCSCF", "T", "a", "a", "c1"),
+          (30.0, "SCSCF", "PCSCF", "B", "a", "a", "c1")]
+    link = {"start": 9.0, "end": 12.0, "match": [{"src": ["a", "MTAS"], "dst": ["a", "SCSCF"]}]}
+    assert export.exposed(link, st, {})
+    assert not export.exposed(dict(link, start=11.0, end=20.0), st, {})
+    assert not export.exposed(dict(link, match=[{"src": ["b", "MTAS"], "dst": ["b", "SCSCF"]}]), st, {})
+    dns = {"start": 9.0, "end": 40.0, "between": ["a", "b"]}
+    assert export.exposed(dns, st, {"orig_op": "b", "term_op": "a"}) and not export.exposed(dns, st, {"orig_op": "a",
+                                                                                                         "term_op": "a"})
+
+
+def test_media_watchdog_bencode():
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "py", "nf", "media_watchdog.py")
+    os.environ.setdefault("RTPENGINE_IP", "127.0.0.1")
+    os.environ.setdefault("PCSCF_IP", "127.0.0.1")
+    os.environ.setdefault("UE_IPV4_IMS", "10.11.0.0/24")
+    spec = importlib.util.spec_from_file_location("media_watchdog", path)
+    mw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mw)
+    msg = {"command": "query", "call-id": "abc@1", "n": 3, "l": ["x", 1]}
+    assert mw.bdecode(mw.bencode(msg))[0] == msg
+    w = mw.Watchdog.__new__(mw.Watchdog)
+    info = {"tags": {"t1": {"medias": [{"streams": [{"endpoint": {"address": "10.11.0.3"}, "last packet": 100,
+                                                     "stats": {"packets": 50}}]}]}}}
+    assert w.idle_ue_stream(info, 107) and not w.idle_ue_stream(info, 103)
+    info["tags"]["t1"]["medias"][0]["streams"][0]["endpoint"]["address"] = "10.10.6.30"
+    assert not w.idle_ue_stream(info, 107)
 
 
 def test_features_first_network_function():

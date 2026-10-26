@@ -11,8 +11,8 @@ Reads the captures of a run, <run>/pcap/*.pcap (scripts/capture.sh), the events 
                 the callee, roaming, scope, group and setup of the call, injected anomaly and the network function
                 it hit, Call-IDs, ICIDs, times)
 Labels: a flow is anomalous (1) when an anomaly of the plan concerns its call (a fault applied by a network
-function or a user equipment, or a transport anomaly in whose window the flow crosses the affected network function)
-and the anomaly is visible: the caller did not get the final response of its variant, or the flow is not one of
+function or a user equipment, or the window of an anomaly of the network - netem, a suspended or restarted network
+function, a link, the DNS - in which the flow crosses what it affects) and the anomaly is visible: the caller did not get the final response of its variant, or the flow is not one of
 the flows of the clean calls of the same variant between the same operators. A flow is valid (0) when no anomaly
 concerns it and the call ended as its variant expects; unknown (2) when a clean call did not end as expected
 (something the generator did not inject happened to it), and, with --strict, when an anomaly had no visible effect
@@ -24,7 +24,6 @@ import csv
 import glob
 import json
 import os
-import random
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +43,28 @@ def events(run_dir):
                 pass
     out.sort(key=lambda e: e.get("t", 0))
     return out
+
+
+def legacy_window(w):
+    """A netem window of the plans of the earlier versions of the generator."""
+    op, role = w["device"].split("_", 1)
+    nfid = topology.NF_IDS.get(role, role.upper())
+    return {"call": w["call"], "devices": [w["device"]], "start": w["start"], "end": w["end"],
+            "match": [{"src": [op, nfid]}, {"dst": [op, nfid]}]}
+
+
+def exposed(w, steps, call):
+    """Whether a flow is hit by the window of an anomaly of the network: a message of the flow, in the window, from
+    and/or to what the anomaly affects; for the DNS, a call between the two operators during the window."""
+    if w.get("between"):
+        return sorted([call.get("orig_op", ""), call.get("term_op", "")]) == sorted(w["between"]) and \
+            steps[0][0] < w["end"] and steps[-1][0] > w["start"]
+    for st in steps:
+        if w["start"] <= st[0] <= w["end"]:
+            for m in w.get("match", []):
+                if (not m.get("src") or [st[4], st[1]] == m["src"]) and (not m.get("dst") or [st[5], st[2]] == m["dst"]):
+                    return True
+    return False
 
 
 def row(part, g, c, cid, anomaly, anomaly_nf, applied, final):
@@ -92,12 +113,12 @@ def main():
     links = [(e.get("leg_a"), e.get("leg_b")) for e in evs if e.get("kind") == "callmap"]
     result = flows.build(msgs, topology.nf_map(), links)
 
-    plan, netem, seed = {}, [], 0
+    plan, windows = {}, []
     plan_path = os.path.join(run_dir, "plan.json")
     if os.path.exists(plan_path):
         meta = json.load(open(plan_path))
         plan = {c["id"]: c for c in meta.get("calls", [])}
-        netem, seed = meta.get("netem", []), meta.get("seed", 0)
+        windows = meta.get("windows", []) + [legacy_window(w) for w in meta.get("netem", [])]
     call_of = {}                      # Call-ID -> plan call id
     final = {}                        # plan call id -> final response of the caller
     for e in evs:
@@ -129,19 +150,13 @@ def main():
             # the fault of the network function did not hit the call (e.g. another branch of the session)
             anomaly = ""
         if not anomaly:
-            # transport anomaly of another call whose window this flow crosses on the same network function
-            for w in netem:
-                op, nfid = nf_ops.get(w["device"], (None, None))
-                crosses = any((st[1] == nfid and st[4] == op) or (st[2] == nfid and st[5] == op) for st in steps)
-                if crosses and steps[0][0] < w["end"] and steps[-1][0] > w["start"]:
-                    anomaly = "exposed:" + plan.get(w["call"], {}).get("anomaly", "netem")
-                    anomaly_nf = w["device"]
+            # an anomaly of the network of another call, whose window this flow crosses
+            for w in windows:
+                if w.get("call") != cid and exposed(w, steps, c):
+                    anomaly = "exposed:" + (w.get("anomaly") or plan.get(w["call"], {}).get("anomaly", "netem"))
+                    anomaly_nf = " ".join(w.get("devices", []))
                     break
-        capture = catalog.ANOMALIES.get(anomaly, {}).get("capture")
-        # an anomaly of the capture: the parts of the session that the probe sees (reproducible from the seed)
-        parts = flows.degrade(steps, capture, random.Random(f"{seed}:{cid}:{g['key']}")) if capture else [steps]
-        for part in parts:
-            rows.append(row(part, g, c, cid, anomaly, anomaly_nf, applied, final))
+        rows.append(row(steps, g, c, cid, anomaly, anomaly_nf, applied, final))
 
     # labels: the flows of the clean calls of the same variant between the same operators are the reference, those
     # of this run and of the other runs already exported (--no-history: only this run)
@@ -159,9 +174,7 @@ def main():
     for r in rows:
         outcome_ok = r["final"] == r["expected"]
         key = (r["variant"], r["orig_op"], r["term_op"])
-        if catalog.ANOMALIES.get(r["anomaly"], {}).get("where") == "capture":
-            r["class"] = 1
-        elif r["anomaly"]:
+        if r["anomaly"]:
             visible = not outcome_ok or (r["flow"] not in clean[key])
             r["class"] = 1 if visible else (2 if args.strict else 0)
         else:
