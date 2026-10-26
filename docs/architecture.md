@@ -25,7 +25,7 @@ Every operator has the same devices (`<op>_<role>`):
 |---|---|---|
 | 5G core | `nrf scp ausf udm udr pcf bsf nssf smf amf upf mongo` | Open5GS, one network function per device |
 | RAN | `gnb ue` | UERANSIM: the gNB and one process with the UEs of the operator (6, 6, 4) |
-| IMS | `pcscf icscf scscf hss mysql dns rtpengine` | OpenSIPS CSCFs, PyHSS, RTPEngine (media anchored by the P-CSCF) |
+| IMS | `pcscf icscf scscf hss mysql dns rtpengine` | OpenSIPS CSCFs, PyHSS, RTPEngine (media anchored by the P-CSCF, with the media watchdog: the RTP inactivity timer of the P-CSCF) |
 | Services | `mtas asli bccas mrf ecscf` | Python application servers (MMTel, lawful interception, broadcast call control, announcements, emergency) |
 | Gateways | `gtw msc` | BGCF/MGCF towards the PSTN, MSC server of the circuit-switched subscribers |
 | Border | `ibcf atcf router` | IBCF with topology hiding, ATCF of the roamers, core router |

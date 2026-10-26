@@ -3,9 +3,9 @@ generator (scripts/calibrate.py) and by the comparison of a run with a reference
 
 The features of a flow are binary: the network functions it crosses, the one that sends its first message (where the
 session enters the observed core: a P-CSCF for a call of a subscriber, the GTW or the IBCF for a call from another
-network...), the message identifiers it contains (181, 182, 183, INFO, UPDATE, PRACK, CANCEL, BYE...) and the
-response codes to INVITE it contains. The features of a set of flows are their means (the share of flows with each
-feature).
+network...), the message identifiers it contains (181, 182, 183, INFO, UPDATE, PRACK, CANCEL, BYE...), the
+response codes to INVITE it contains and its length (one of LENGTHS, in messages). The features of a set of flows are
+their means (the share of flows with each feature).
 """
 import collections
 import statistics
@@ -15,6 +15,11 @@ NFS = ("ASLI", "ATCF", "BCCAS", "ECSCF", "GTW", "IBCF", "ICSCF", "MSC", "MTAS", 
 OTHER_NFS = ("TSC", "SLEVOOSP", "LBIMP", "Undefined")
 MESSAGES = ("W", "Q", "S", "R", "H", "U", "P", "C", "B", "F", "N", "E")
 INVITE_CODES = ("200", "403", "404", "408", "480", "486", "487", "500", "503", "603", "433", "484")
+LENGTHS = ((1, 4), (5, 15), (16, 50), (51, 10 ** 9))      # classes of the number of messages of a flow
+
+
+def length_key(lo, hi):
+    return f"len:{lo}-{hi}" if hi < 10 ** 9 else f"len:{lo}+"
 
 
 def steps(flow):
@@ -36,12 +41,13 @@ def flow_features(flow):
     f.update({f"first:{n}": int(bool(st) and st[0][0] == n) for n in NFS})
     f.update({f"msg:{m}": int(m in msgs) for m in MESSAGES})
     f.update({f"inv:{c}": int(c in codes) for c in INVITE_CODES})
+    f.update({length_key(lo, hi): int(lo <= len(st) <= hi) for lo, hi in LENGTHS})
     return f
 
 
 def keys():
     return ([f"nf:{n}" for n in NFS] + [f"first:{n}" for n in NFS] + [f"msg:{m}" for m in MESSAGES]
-            + [f"inv:{c}" for c in INVITE_CODES])
+            + [f"inv:{c}" for c in INVITE_CODES] + [length_key(lo, hi) for lo, hi in LENGTHS])
 
 
 def mean_features(flows):

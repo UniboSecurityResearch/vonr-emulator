@@ -58,26 +58,30 @@ when the session is set up with or without preconditions.
 ## Anomalies
 
 The anomalies follow the causes of anomalous signalling of the SIP-Classifier paper: malfunctions of IMS components,
-misconfigurations of network functions, transient failures, issues of the lower layers.
+misconfigurations of network functions, transient failures, issues of the lower layers. Every anomaly is a behaviour
+of the network of the lab: the captures and the flows are never edited.
 
-| Kind | Anomalies |
-|---|---|
-| Network functions (`faults.json`) | `mtas-500`, `mtas-503`, `mtas-no-answer`, `mtas-slow`, `mtas-lost-ack`, `mtas-lost-bye`, `asli-no-answer`, `asli-wrong-code`, `gtw-503`, `gtw-no-answer`, `msc-500`, `ibcf-403`, `ibcf-no-answer` |
-| User equipment (plan) | `ue-no-ack`, `ue-no-prack`, `ue-wrong-rack`, `ue-no-update`, `ue-double-bye`, `ue-bye-before-ack`, `ue-malformed-sdp`, `ue-cancel-race`, `ue-no-bye-answer`, `ue-no-prack-answer` |
-| Transport (netem) | `scscf-loss`, `icscf-delay`, `pcscf-loss`, `ibcf-loss` |
-| Capture (exporter) | `capture-split`, `capture-one-way`, `capture-split-one-way`, `capture-cut-end`, `capture-cut-start` |
+| Kind | Anomalies | How |
+|---|---|---|
+| Network functions (`faults.json`) | `mtas-500`, `mtas-503`, `mtas-no-answer`, `mtas-slow`, `mtas-lost-ack`, `mtas-lost-bye`, `asli-no-answer`, `asli-wrong-code`, `gtw-503`, `gtw-no-answer`, `msc-500`, `ibcf-403`, `ibcf-no-answer` | the Python network function answers with an error, does not answer, is slow or loses a message of the call |
+| Lost state of a call | `mtas-forget`, `gtw-forget`, `ibcf-forget` | after forwarding the INVITE, the network function ignores every later message of that call (a software fault) |
+| Release by the network | `mtas-release` | the MTAS ends an answered call with a BYE on both legs (credit exhausted, duration limit, failed refresh) |
+| Process failures | `scscf-freeze`, `icscf-freeze`, `mtas-freeze`, `mtas-restart`, `gtw-restart`, `ibcf-restart` | the processes of the network function suspended for 8 s (SIGSTOP, SIGCONT: a hang, an overload), or killed and started again by the supervisor without their state |
+| Links | `oneway-scscf-mtas`, `oneway-mtas-scscf`, `oneway-icscf-scscf`, `linkdown-scscf-mtas`, `linkdown-ipx`, `fragments-scscf`, `fragments-mtas` | for 8 s a network function drops what it receives from another one (one direction: asymmetric routing, a firewall), the two drop each other (a link down), or it drops the IP fragments (the SIP messages over UDP larger than the MTU, a classic firewall issue); tc ingress filters |
+| Misconfiguration | `mtas-loop`, `dns-missing-peer` | an iFC loop (the MTAS sends the session back without the original dialog identifier, until Max-Forwards runs out); the DNS of the operator of the caller without the records of the domain of the operator of the callee |
+| User equipment (plan) | `ue-no-ack`, `ue-no-prack`, `ue-wrong-rack`, `ue-no-update`, `ue-double-bye`, `ue-bye-before-ack`, `ue-malformed-sdp`, `ue-cancel-race`, `ue-no-bye-answer`, `ue-no-prack-answer`, `ue-radio-loss` | protocol faults of the terminals; `ue-radio-loss`: the UE leaves the coverage (no more media, no answer) and the P-CSCF releases the session when RTPEngine sees no media from it |
+| Transport (netem) | `scscf-loss`, `icscf-delay`, `pcscf-loss`, `ibcf-loss` | loss or delay on the interfaces of the network function |
 
 A fault of a network function applies only to the call it is meant for (caller, callee, time window and, for the MTAS,
-the originating or terminating case); a transport anomaly applies to everything the network function sends in its
-window, so the other calls that cross it in that window are marked as exposed.
+the originating or terminating case). The anomalies with a window (transport, process failures, links, DNS) act on
+everything that crosses what they affect in that window, so the other calls hit by the window are marked as exposed
+(`exposed:<anomaly>` in `dialogs.csv`). The generator applies and reverts the windows; overlapping windows on the same
+network function or DNS zone apply once and end with the last one.
 
-The anomalies of the capture are the lower-layer issues of the probes that collect the signalling of an operational
-network: the network behaves correctly, but the flow of the session is incomplete. The exporter applies them to the
-flows of the call ([`imslab/flows.py`](../py/imslab/flows.py), reproducible from the seed of the run):
-`split`, the legs of the B2BUAs (the application servers change the Call-ID) are not correlated and every leg becomes a
-flow; `one-way`, the messages of one direction of one link are missing; `cut-end` and `cut-start`, the session crosses
-the end or the start of the capture and the flow keeps only its first or its last messages. Their flows are always
-anomalous.
+The RTP inactivity timer of the P-CSCF is the media watchdog of the RTPEngine device
+([`py/nf/media_watchdog.py`](../py/nf/media_watchdog.py)): every second it asks RTPEngine for its calls and, when the
+media from a UE of the network stopped for 6 s, ends the dialog at the P-CSCF through its management interface over
+UDP; the P-CSCF sends a BYE to both sides.
 
 ## Dataset
 
@@ -104,7 +108,7 @@ servers.
 | Class | Meaning |
 |---|---|
 | 0 valid | no anomaly concerns the call, and it ended as its variant expects |
-| 1 anomalous | an anomaly concerns the call (applied fault, equipment fault, transport window) and is visible: the final response is not the expected one, or the flow is not one of the flows of the clean calls of the same variant between the same operators (of this run and of the earlier ones); every flow of an anomaly of the capture |
+| 1 anomalous | an anomaly concerns the call (applied fault, equipment fault, window of an anomaly of the network that the flow crosses) and is visible: the final response is not the expected one, or the flow is not one of the flows of the clean calls of the same variant between the same operators (of this run and of the earlier ones) |
 | 2 unknown | a clean call that did not end as expected (something the generator did not inject happened to it); with `export.py --strict`, also an anomaly without a visible effect |
 
 An anomaly without a visible effect (e.g. a delay that changes no message) gives a flow equal to a valid one: it is

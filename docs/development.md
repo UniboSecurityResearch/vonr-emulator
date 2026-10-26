@@ -39,6 +39,6 @@ tools/check.sh        # the same without Docker (the CI)
 A variant is an entry of `VARIANTS` in `imslab/catalog.py` (who calls whom, the behaviour of the parties and the
 services) and, if the final response of the caller is not 200, of `EXPECT`; `realize` says which scopes and groups it
 allows. An anomaly is an entry of `ANOMALIES`: a fault type of `imslab/faults.py` for a Python network function, a
-`ua_fault` of the user agent, netem arguments for a network function, or a degradation of the capture
-(`imslab/flows.py`, `degrade`). The independent profile uses the weights of the catalogue; a calibrated profile must
+`ua_fault` of the user agent, netem arguments for a network function, a process failure (freeze, restart), a link
+(tc ingress filters) or a misconfiguration (DNS); the windows are built by `window()` in `scripts/generate.py`. The independent profile uses the weights of the catalogue; a calibrated profile must
 be calibrated again, after a uniform run that measures the new entry, to include it.

@@ -534,6 +534,11 @@ def execute(args, run, run_dir, end, faults, mmtel, li, windows):
             f.write("")
         r = sh(f"./scripts/capture.sh stop {run}")
         print(r.stdout.strip() or r.stderr.strip())
+        # the state of the lab at the end of the run: a network function down or a UE no longer registered explains
+        # the unknown flows of the run
+        r = sh("./scripts/status.sh")
+        if r.returncode:
+            print("lab at the end of the run:\n" + "\n".join(line for line in r.stdout.splitlines() if "KO" in line))
     if not args.no_export:
         subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "export.py"), run], cwd=ROOT)
     os.makedirs(RUNS, exist_ok=True)

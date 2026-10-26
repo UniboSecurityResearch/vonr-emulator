@@ -18,8 +18,9 @@ captured in the IMS cores and exported as signalling flows in the format of the 
 - **Realistic sessions**: IMS-AKA registration, GSMA IR.92 calls with preconditions, PRACK and UPDATE, iFC chains with
   DefaultHandling, communication diversion, barring, privacy, hold, PSTN and CS interworking, emergency calls.
 - **Generator**: 35 call variants with their scope (one operator, two operators, roaming), group and session setup
-  (with or without preconditions), and 32 anomalies (faults of network functions, of user equipments and of the
-  transport, incomplete captures), each call planned and reproducible from a seed.
+  (with or without preconditions), and 47 anomalies of the network (faults, lost call state, freezes and restarts
+  of network functions, broken links, DNS misconfiguration, faulty user equipments, transport), each call planned and
+  reproducible from a seed.
 - **Dataset**: the flows of the sessions between the IMS network functions (the identifiers of the network functions
   and messages of [1]), with labels (valid, anomalous, unknown) and metadata (variant, operators, roaming, anomaly).
 - **Two profiles**: weights independent of any corpus, or calibrated on the aggregate statistics of a reference corpus.

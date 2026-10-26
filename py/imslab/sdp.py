@@ -20,6 +20,7 @@ class Session:
         self.sid = random.randint(10 ** 9, 2 * 10 ** 9)
         self.version = self.sid
         self.direction = "sendrecv"
+        self.name = "-"              # session name (s=): the plan call of the lab, as the UAs set it
         self.local_qos = "none"
         self.remote_qos = "none"
 
@@ -27,7 +28,8 @@ class Session:
         self.version += 1
         codecs = codecs or self.codecs
         pts = [CODECS[c][0] for c in codecs] + [DTMF[0]]
-        lines = ["v=0", f"o=- {self.sid} {self.version} IN IP4 {self.ip}", "s=-", f"c=IN IP4 {self.ip}",
+        lines = ["v=0", f"o=- {self.sid} {self.version} IN IP4 {self.ip}", f"s={self.name}",
+                 f"c=IN IP4 {self.ip}",
                  "b=AS:41", "t=0 0", f"m=audio {self.port} RTP/AVP {' '.join(pts)}", "b=AS:41"]
         for c in codecs:
             _, rtpmap, fmtp = CODECS[c]

@@ -2,8 +2,8 @@
 """media_watchdog: the RTP inactivity timer of the P-CSCF of an operator (device <op>_rtpengine, next to RTPEngine).
 
 Every second it lists the calls of RTPEngine (ng control protocol: list, query) and, for a call whose media from a UE
-of this network (an address of the UE pool) carried packets and then none for MEDIA_TIMEOUT seconds, asks the P-CSCF
-to end the dialog (Management Interface over UDP, dlg_end_dlg): the P-CSCF sends a BYE to both sides, as it does when
+of this network (an address of the UE pool) carried packets and then none for MEDIA_TIMEOUT seconds while the media of
+the other side still flows (the UE is gone, the call is not), asks the P-CSCF to end the dialog (Management Interface over UDP, dlg_end_dlg): the P-CSCF sends a BYE to both sides, as it does when
 the access network loses a UE (e.g. out of radio coverage). Each release is an event of the run (media_timeout).
 """
 import ipaddress
@@ -22,6 +22,7 @@ NG = (ENV["RTPENGINE_IP"], 2223)
 MI = (ENV["PCSCF_IP"], 8080)
 POOL = ipaddress.ip_network(ENV["UE_IPV4_IMS"], strict=False)
 TIMEOUT = float(ENV.get("MEDIA_TIMEOUT", "6"))
+ACTIVE = 3.0                         # seconds within which the other side has sent media
 
 
 def bencode(x):
@@ -78,19 +79,24 @@ class Watchdog:
         return json.loads(self.mi.recv(65535).decode(errors="replace"))
 
     def idle_ue_stream(self, info, now):
-        """True if a stream from the UE pool carried media and has been silent for TIMEOUT seconds."""
-        for tag in (info.get("tags") or {}).values():
+        """True if a stream from the UE pool carried media and has been silent for TIMEOUT seconds, while a stream
+        of the other side received media in the last ACTIVE seconds."""
+        idle_ue, active = set(), set()
+        for name, tag in (info.get("tags") or {}).items():
             for media in tag.get("medias") or []:
                 for st in (media.get("streams") or [])[:1]:       # RTP (the second stream is RTCP)
                     addr = (st.get("endpoint") or {}).get("address", "")
                     packets = (st.get("stats") or {}).get("packets", 0)
+                    last = int(st.get("last packet") or 0)
                     try:
                         from_ue = ipaddress.ip_address(addr) in POOL
                     except ValueError:
                         from_ue = False
-                    if from_ue and packets > 0 and now - int(st.get("last packet") or now) >= TIMEOUT:
-                        return True
-        return False
+                    if from_ue and packets > 0 and now - last >= TIMEOUT:
+                        idle_ue.add(name)
+                    if packets > 0 and now - last <= ACTIVE:
+                        active.add(name)
+        return bool(idle_ue) and bool(active - idle_ue)
 
     def end_dialog(self, call_id):
         r = self.call_mi("dlg_end_dlg", {"dialog_id": call_id})

@@ -90,14 +90,23 @@ def test_loop_survives_a_failing_callback():
     assert seen == [1]
 
 
-def test_callee_plan_matching_prefers_the_call_already_started(monkeypatch):
+def test_callee_plan_matching(monkeypatch):
     import time
     from imslab import ua
     line = ua.Line.__new__(ua.Line)
+    line.taken = {}
     now = 1000.0
     monkeypatch.setattr(time, "time", lambda: now)
-    # a delayed INVITE of the call started 10 s ago, the next call of the same caller starts in 9 s
+    # by the plan call in the session name of the SDP: the same entry for a second INVITE of the same call
     line.expect = [{"id": "c1", "t": now - 10, "from": "111"}, {"id": "c2", "t": now + 9, "from": "111"}]
-    assert line._match("111")["id"] == "c1"
-    # only a future entry: the nearest one
-    assert line._match("111")["id"] == "c2"
+    assert line._take("c2")["id"] == "c2" and line._take("c2")["id"] == "c2" and line._take("c9") is None
+    # without it: the most recent call already started of the same caller, never a call still to come
+    line.expect = [{"id": "c1", "t": now - 10, "from": "111"}, {"id": "c2", "t": now + 9, "from": "111"}]
+    assert line._match("111")["id"] == "c1" and line._match("111") is None
+
+
+def test_sdp_session_name():
+    from imslab import sdp
+    sess = sdp.Session("10.11.0.2", 40000)
+    sess.name = "c00042"
+    assert "\r\ns=c00042\r\n" in sess.build() or "\ns=c00042\n" in sess.build()

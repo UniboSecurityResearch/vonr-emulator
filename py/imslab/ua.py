@@ -20,6 +20,7 @@ Every call writes "call" events to the log: plan id, Call-ID, role, final code, 
 """
 import os
 import random
+import re
 import socket
 import struct
 import time
@@ -97,6 +98,9 @@ class UaCall:
         self.invite = None           # UAC: the INVITE sent (Msg); UAS: the server transaction
         self.invite_tx = None
         self.sess = sdpmod.Session(line.ep.ip, line.ep.next_port())
+        # the session name of the SDP carries the plan call: the callee finds its entry of the plan with it, whatever
+        # the delays and the extra INVITEs that the anomalies of the network cause (the flows do not contain it)
+        self.sess.name = self.plan.get("id") or "-"
         self.codec = "AMR-WB"
         self.rtp = None
         self.remote_media = None
@@ -152,6 +156,7 @@ class Line:
         self.imsi = imsi
         self.calls = set()
         self.expect = []             # callee plan entries
+        self.taken = {}              # plan call -> its entry already matched (a second INVITE of the same call)
         self.route = []              # route set of the originating requests (P-CSCF, Service-Route)
         self.next_hop = None         # (ip, port) of the first hop
         self.registered = True
@@ -398,7 +403,8 @@ class Line:
     # ------------------------------------------------------------ terminating
     def incoming(self, req, stx):
         caller = s.number_of(s.uri_of(req.get("P-Asserted-Identity"))) or s.number_of(s.uri_of(req.get("From")))
-        plan = self._match(caller)
+        m = re.search(r"^s=(c\d+)\s*$", req.sdp or "", re.M)
+        plan = self._take(m.group(1)) if m else self._match(caller)
         call = UaCall(self, "callee", plan)
         call.dlg = s.Dialog.from_request(self.ep.stack, req, self.contact())
         call.invite = stx
@@ -423,16 +429,23 @@ class Line:
         else:
             call.later(delay, self._ring, call)
 
+    def _take(self, call_id):
+        """The plan entry of the plan call (session name of the SDP of the INVITE): the same one again for a second
+        INVITE of the same call (e.g. sent again by an application server that restarted), None if not planned."""
+        for p in self.expect:
+            if p.get("id") == call_id:
+                self.expect.remove(p)
+                self.taken[call_id] = p
+                return p
+        return self.taken.get(call_id)
+
     def _match(self, caller):
-        """The plan entry of an incoming call: of the same caller (when known), among the calls already started the
-        most recent one (an INVITE never arrives before its call starts, but an anomaly can delay it close to the
-        start of the next call of the same caller), otherwise the nearest one."""
+        """The plan entry of an incoming call without a plan call in its SDP (e.g. the INVITE of a conference focus):
+        of the same caller (when known), among the calls already started the most recent one; None if none."""
         now = time.time()
-        cands = [p for p in self.expect if abs(p["t"] - now) <= 60
-                 and not (p.get("from") and caller and p["from"] != caller)]
-        started = [p for p in cands if p["t"] <= now + 1]
-        best = max(started, key=lambda p: p["t"]) if started else \
-            min(cands, key=lambda p: abs(p["t"] - now)) if cands else None
+        started = [p for p in self.expect if now - 60 <= p["t"] <= now + 1
+                   and not (p.get("from") and caller and p["from"] != caller)]
+        best = max(started, key=lambda p: p["t"]) if started else None
         if best:
             self.expect.remove(best)
         return best

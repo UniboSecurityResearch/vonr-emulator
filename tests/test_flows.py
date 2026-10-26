@@ -114,11 +114,15 @@ def test_media_watchdog_bencode():
     msg = {"command": "query", "call-id": "abc@1", "n": 3, "l": ["x", 1]}
     assert mw.bdecode(mw.bencode(msg))[0] == msg
     w = mw.Watchdog.__new__(mw.Watchdog)
-    info = {"tags": {"t1": {"medias": [{"streams": [{"endpoint": {"address": "10.11.0.3"}, "last packet": 100,
-                                                     "stats": {"packets": 50}}]}]}}}
-    assert w.idle_ue_stream(info, 107) and not w.idle_ue_stream(info, 103)
-    info["tags"]["t1"]["medias"][0]["streams"][0]["endpoint"]["address"] = "10.10.6.30"
-    assert not w.idle_ue_stream(info, 107)
+    def tag(addr, last):
+        return {"medias": [{"streams": [{"endpoint": {"address": addr}, "last packet": last,
+                                         "stats": {"packets": 50}}]}]}
+    # the UE stopped 7 s ago, the other side is still sending: the UE is gone
+    assert w.idle_ue_stream({"tags": {"ue": tag("10.11.0.3", 100), "core": tag("10.10.6.16", 106)}}, 107)
+    # both sides silent (e.g. a call already over) or the UE silent for less than the timeout: nothing
+    assert not w.idle_ue_stream({"tags": {"ue": tag("10.11.0.3", 100), "core": tag("10.10.6.16", 100)}}, 107)
+    assert not w.idle_ue_stream({"tags": {"ue": tag("10.11.0.3", 104), "core": tag("10.10.6.16", 106)}}, 107)
+    assert not w.idle_ue_stream({"tags": {"ue": tag("10.10.6.30", 100), "core": tag("10.10.6.16", 106)}}, 107)
 
 
 def test_features_first_network_function():

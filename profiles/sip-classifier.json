@@ -1,7 +1,7 @@
 {
  "name": "sip-classifier",
  "description": "weights calibrated on the aggregate features of sip_dataset.csv (10000 valid and 8344 anomalous flows)",
- "created": "2026-10-24 05:15:07",
+ "created": "2026-10-26 15:13:20",
  "variants": {
   "basic": 0.0,
   "callee-hangup": 0.0,
@@ -11,100 +11,114 @@
   "unavailable": 0.0,
   "cfu": 0.0,
   "cfb": 0.0,
-  "cfnr": 1.429,
+  "cfnr": 0.0,
   "hold-resume": 0.0,
   "dtmf": 0.0,
   "session-refresh": 0.0,
   "oir": 0.0,
   "acr-rejected": 0.0,
   "baoc": 0.0,
-  "baoc-announcement": 3.097,
+  "baoc-announcement": 3.963,
   "baic": 0.0,
-  "to-pstn": 0.0,
-  "from-pstn": 1.982,
+  "to-pstn": 5.844,
+  "from-pstn": 11.754,
   "to-cs": 0.0,
   "from-cs": 0.0,
-  "cs-to-pstn": 2.592,
+  "cs-to-pstn": 2.776,
   "emergency": 0.0,
   "conference": 0.0,
-  "pstn-to-cs": 2.841,
-  "to-pstn-busy": 0.0,
-  "from-pstn-busy": 8.771,
-  "to-pstn-decline": 0.0,
-  "from-pstn-decline": 0.892,
-  "to-pstn-cancel-ringing": 4.96,
-  "from-pstn-cancel-ringing": 11.685,
-  "to-pstn-unavailable": 1.855,
-  "from-pstn-unavailable": 1.359,
-  "to-pstn-callee-hangup": 28.325,
-  "from-pstn-callee-hangup": 30.211
+  "pstn-to-cs": 2.837,
+  "to-pstn-busy": 5.557,
+  "from-pstn-busy": 0.781,
+  "to-pstn-decline": 1.916,
+  "from-pstn-decline": 0.0,
+  "to-pstn-cancel-ringing": 17.779,
+  "from-pstn-cancel-ringing": 0.0,
+  "to-pstn-unavailable": 3.134,
+  "from-pstn-unavailable": 0.0,
+  "to-pstn-callee-hangup": 0.0,
+  "from-pstn-callee-hangup": 43.659
  },
  "anomalies": {
   "mtas-500": 0.0,
   "mtas-503": 0.0,
-  "mtas-no-answer": 0.0,
+  "mtas-no-answer": 5.545,
   "mtas-slow": 0.0,
-  "mtas-lost-ack": 0.0,
+  "mtas-lost-ack": 2.517,
   "mtas-lost-bye": 0.0,
-  "asli-no-answer": 0.0,
-  "asli-wrong-code": 10.485,
-  "gtw-503": 0.0,
+  "asli-no-answer": 1.073,
+  "asli-wrong-code": 15.383,
+  "gtw-503": 4.015,
   "gtw-no-answer": 0.0,
-  "msc-500": 4.421,
+  "msc-500": 1.927,
   "ue-no-ack": 0.0,
   "ue-no-prack": 0.0,
   "ue-wrong-rack": 0.0,
   "ue-no-update": 0.0,
-  "ue-double-bye": 2.904,
+  "ue-double-bye": 0.0,
   "ue-bye-before-ack": 0.0,
-  "ue-malformed-sdp": 0.0,
-  "ue-cancel-race": 0.0,
+  "ue-malformed-sdp": 2.087,
+  "ue-cancel-race": 0.986,
   "ue-no-bye-answer": 0.0,
   "ue-no-prack-answer": 0.0,
-  "ibcf-403": 0.0,
-  "ibcf-no-answer": 0.0,
+  "ibcf-403": 6.705,
+  "ibcf-no-answer": 5.642,
   "scscf-loss": 0.0,
   "icscf-delay": 0.0,
   "pcscf-loss": 0.0,
-  "ibcf-loss": 0.0,
-  "capture-split": 0.0,
-  "capture-one-way": 0.0,
-  "capture-split-one-way": 3.117,
-  "capture-cut-end": 19.056,
-  "capture-cut-start": 0.0,
-  "capture-cut-window": 60.017
+  "ibcf-loss": 5.642,
+  "mtas-forget": 0.0,
+  "gtw-forget": 1.731,
+  "ibcf-forget": 4.578,
+  "mtas-release": 0.0,
+  "mtas-loop": 23.917,
+  "scscf-freeze": 0.0,
+  "icscf-freeze": 0.0,
+  "mtas-freeze": 0.0,
+  "mtas-restart": 0.0,
+  "gtw-restart": 3.227,
+  "ibcf-restart": 4.578,
+  "oneway-scscf-mtas": 0.0,
+  "oneway-mtas-scscf": 0.0,
+  "oneway-icscf-scscf": 0.0,
+  "linkdown-scscf-mtas": 0.0,
+  "linkdown-ipx": 4.578,
+  "fragments-scscf": 1.292,
+  "fragments-mtas": 0.0,
+  "ue-radio-loss": 0.0,
+  "dns-missing-peer": 4.578
  },
  "scopes": {
-  "local": 59.743,
-  "inter": 39.351,
-  "roaming": 0.906
+  "local": 60.0,
+  "inter": 40.0,
+  "roaming": 0.0
  },
  "groups": {
-  "none": 96.389,
-  "bcc": 3.611
+  "none": 98.991,
+  "bcc": 1.009
  },
  "setups": {
-  "precondition": 22.504,
-  "no-precondition": 70.459,
-  "no-100rel": 7.037
+  "precondition": 19.3,
+  "no-precondition": 63.5,
+  "no-100rel": 17.2
  },
  "anomalous": {
   "scopes": {
-   "local": 48.188,
-   "inter": 32.612,
-   "roaming": 19.2
+   "local": 60.0,
+   "inter": 40.0,
+   "roaming": 0.0
   },
   "groups": {
-   "none": 50.61,
-   "bcc": 49.39
+   "none": 100.0,
+   "bcc": 0.0
   },
   "setups": {
-   "precondition": 20.358,
-   "no-precondition": 57.832,
-   "no-100rel": 21.811
+   "precondition": 20.334,
+   "no-precondition": 62.783,
+   "no-100rel": 16.883
   }
  },
- "anomaly_fraction": 0.2466,
+ "anomaly_fraction": 0.289,
  "anomalous_share": 0.25,
  "corpus": {
   "valid": 10000,
@@ -115,129 +129,129 @@
  "features": {
   "nf:ASLI": {
    "corpus_valid": 0.9068,
-   "lab_valid": 0.9457,
+   "lab_valid": 0.9439,
    "corpus_anomalous": 0.44,
-   "lab_anomalous": 0.5061
+   "lab_anomalous": 0.5935
   },
   "nf:ATCF": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0084,
+   "lab_valid": 0.0467,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.125
+   "lab_anomalous": 0.0912
   },
   "nf:BCCAS": {
    "corpus_valid": 0.0093,
-   "lab_valid": 0.0334,
+   "lab_valid": 0.034,
    "corpus_anomalous": 0.2075,
-   "lab_anomalous": 0.153
+   "lab_anomalous": 0.2007
   },
   "nf:ECSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0007
+   "lab_anomalous": 0.0
   },
   "nf:GTW": {
    "corpus_valid": 0.9329,
-   "lab_valid": 0.9547,
+   "lab_valid": 0.9604,
    "corpus_anomalous": 0.3772,
-   "lab_anomalous": 0.5403
+   "lab_anomalous": 0.4401
   },
   "nf:IBCF": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.014,
+   "lab_valid": 0.0467,
    "corpus_anomalous": 0.1808,
-   "lab_anomalous": 0.1623
+   "lab_anomalous": 0.0829
   },
   "nf:ICSCF": {
    "corpus_valid": 0.5417,
-   "lab_valid": 0.5917,
+   "lab_valid": 0.5903,
    "corpus_anomalous": 0.5256,
-   "lab_anomalous": 0.4078
+   "lab_anomalous": 0.345
   },
   "nf:MSC": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0543,
+   "lab_valid": 0.0561,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.1042
+   "lab_anomalous": 0.0653
   },
   "nf:MTAS": {
    "corpus_valid": 0.9241,
-   "lab_valid": 0.9457,
+   "lab_valid": 0.9439,
    "corpus_anomalous": 0.5719,
-   "lab_anomalous": 0.5594
+   "lab_anomalous": 0.4331
   },
   "nf:OPBMRF": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.031,
+   "lab_valid": 0.0396,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0149
+   "lab_anomalous": 0.0
   },
   "nf:PCSCF": {
    "corpus_valid": 0.8603,
-   "lab_valid": 0.9457,
+   "lab_valid": 0.9439,
    "corpus_anomalous": 0.2616,
-   "lab_anomalous": 0.4677
+   "lab_anomalous": 0.323
   },
   "nf:SCSCF": {
    "corpus_valid": 1.0,
-   "lab_valid": 0.9457,
+   "lab_valid": 0.9439,
    "corpus_anomalous": 0.94,
-   "lab_anomalous": 0.8447
+   "lab_anomalous": 0.5935
   },
   "first:ASLI": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0163
+   "lab_anomalous": 0.0
   },
   "first:ATCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0095
+   "lab_anomalous": 0.0
   },
   "first:BCCAS": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0123,
-   "lab_anomalous": 0.0011
+   "lab_anomalous": 0.0
   },
   "first:ECSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0004
+   "lab_anomalous": 0.0
   },
   "first:GTW": {
    "corpus_valid": 0.5979,
-   "lab_valid": 0.5774,
+   "lab_valid": 0.5903,
    "corpus_anomalous": 0.121,
-   "lab_anomalous": 0.2589
+   "lab_anomalous": 0.3142
   },
   "first:IBCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1691,
-   "lab_anomalous": 0.0546
+   "lab_anomalous": 0.0
   },
   "first:ICSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1321,
-   "lab_anomalous": 0.0791
+   "lab_anomalous": 0.0
   },
   "first:MSC": {
    "corpus_valid": 0.0,
-   "lab_valid": 0.0259,
+   "lab_valid": 0.0278,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0265
+   "lab_anomalous": 0.0409
   },
   "first:MTAS": {
    "corpus_valid": 0.0259,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.2997,
-   "lab_anomalous": 0.1063
+   "lab_anomalous": 0.0
   },
   "first:OPBMRF": {
    "corpus_valid": 0.0,
@@ -247,21 +261,21 @@
   },
   "first:PCSCF": {
    "corpus_valid": 0.3661,
-   "lab_valid": 0.3967,
+   "lab_valid": 0.3819,
    "corpus_anomalous": 0.1599,
-   "lab_anomalous": 0.121
+   "lab_anomalous": 0.2819
   },
   "first:SCSCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.1058,
-   "lab_anomalous": 0.3288
+   "lab_anomalous": 0.0
   },
   "msg:W": {
    "corpus_valid": 0.0259,
-   "lab_valid": 0.0143,
+   "lab_valid": 0.0,
    "corpus_anomalous": 0.0354,
-   "lab_anomalous": 0.0298
+   "lab_anomalous": 0.013
   },
   "msg:Q": {
    "corpus_valid": 0.0,
@@ -271,229 +285,260 @@
   },
   "msg:S": {
    "corpus_valid": 0.2452,
-   "lab_valid": 0.2201,
+   "lab_valid": 0.1986,
    "corpus_anomalous": 0.0505,
-   "lab_anomalous": 0.1365
+   "lab_anomalous": 0.0236
   },
   "msg:R": {
    "corpus_valid": 0.7845,
-   "lab_valid": 0.8403,
+   "lab_valid": 0.8465,
    "corpus_anomalous": 0.187,
-   "lab_anomalous": 0.2922
+   "lab_anomalous": 0.1292
   },
   "msg:H": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0
+   "lab_anomalous": 0.0049
   },
   "msg:U": {
    "corpus_valid": 0.1195,
-   "lab_valid": 0.1891,
+   "lab_valid": 0.1589,
    "corpus_anomalous": 0.0002,
-   "lab_anomalous": 0.0306
+   "lab_anomalous": 0.0318
   },
   "msg:P": {
    "corpus_valid": 0.867,
-   "lab_valid": 0.814,
+   "lab_valid": 0.8011,
    "corpus_anomalous": 0.186,
-   "lab_anomalous": 0.1964
+   "lab_anomalous": 0.1067
   },
   "msg:C": {
    "corpus_valid": 0.2158,
-   "lab_valid": 0.2117,
+   "lab_valid": 0.2174,
    "corpus_anomalous": 0.0242,
-   "lab_anomalous": 0.0385
+   "lab_anomalous": 0.0561
   },
   "msg:B": {
    "corpus_valid": 0.6806,
-   "lab_valid": 0.6738,
+   "lab_valid": 0.6687,
    "corpus_anomalous": 0.0014,
-   "lab_anomalous": 0.0568
+   "lab_anomalous": 0.1028
   },
   "msg:F": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0001
+   "lab_anomalous": 0.0025
   },
   "msg:N": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0001
+   "lab_anomalous": 0.0025
   },
   "msg:E": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0001
+   "lab_anomalous": 0.0025
   },
   "inv:200": {
    "corpus_valid": 0.6812,
-   "lab_valid": 0.6738,
+   "lab_valid": 0.6687,
    "corpus_anomalous": 0.0059,
-   "lab_anomalous": 0.0597
+   "lab_anomalous": 0.1022
   },
   "inv:403": {
    "corpus_valid": 0.0001,
-   "lab_valid": 0.031,
+   "lab_valid": 0.0396,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0059
+   "lab_anomalous": 0.0
   },
   "inv:404": {
    "corpus_valid": 0.005,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0031,
-   "lab_anomalous": 0.1049
+   "lab_anomalous": 0.1538
   },
   "inv:408": {
    "corpus_valid": 0.0032,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0006,
-   "lab_anomalous": 0.0
+   "lab_anomalous": 0.0535
   },
   "inv:480": {
    "corpus_valid": 0.0163,
-   "lab_valid": 0.0321,
+   "lab_valid": 0.0313,
    "corpus_anomalous": 0.0889,
-   "lab_anomalous": 0.0073
+   "lab_anomalous": 0.1063
   },
   "inv:486": {
    "corpus_valid": 0.0775,
-   "lab_valid": 0.0877,
+   "lab_valid": 0.0634,
    "corpus_anomalous": 0.003,
-   "lab_anomalous": 0.0225
+   "lab_anomalous": 0.0211
   },
   "inv:487": {
    "corpus_valid": 0.2116,
-   "lab_valid": 0.2117,
+   "lab_valid": 0.2174,
    "corpus_anomalous": 0.0219,
-   "lab_anomalous": 0.0343
+   "lab_anomalous": 0.0382
   },
   "inv:500": {
    "corpus_valid": 0.9068,
-   "lab_valid": 0.8474,
+   "lab_valid": 0.852,
    "corpus_anomalous": 0.4404,
-   "lab_anomalous": 0.3863
+   "lab_anomalous": 0.4827
   },
   "inv:503": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0002,
-   "lab_anomalous": 0.0
+   "lab_anomalous": 0.042
   },
   "inv:603": {
    "corpus_valid": 0.0008,
-   "lab_valid": 0.0089,
+   "lab_valid": 0.0192,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0
+   "lab_anomalous": 0.003
   },
   "inv:433": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0
+   "lab_anomalous": 0.0007
   },
   "inv:484": {
    "corpus_valid": 0.0093,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0002,
    "lab_anomalous": 0.0
+  },
+  "len:1-4": {
+   "corpus_valid": 0.0,
+   "lab_valid": 0.0,
+   "corpus_anomalous": 0.4658,
+   "lab_anomalous": 0.0151
+  },
+  "len:5-15": {
+   "corpus_valid": 0.0595,
+   "lab_valid": 0.0507,
+   "corpus_anomalous": 0.3293,
+   "lab_anomalous": 0.1474
+  },
+  "len:16-50": {
+   "corpus_valid": 0.7907,
+   "lab_valid": 0.7718,
+   "corpus_anomalous": 0.193,
+   "lab_anomalous": 0.2606
+  },
+  "len:51+": {
+   "corpus_valid": 0.1498,
+   "lab_valid": 0.1776,
+   "corpus_anomalous": 0.0119,
+   "lab_anomalous": 0.2193
   }
  },
  "error": {
-  "valid": 0.1983,
-  "anomalous": 0.5455
+  "valid": 0.2146,
+  "anomalous": 0.8791
  },
  "signatures": {
   "runs": [
-   "calibrated-1",
-   "calibrated-2",
-   "check-capture",
-   "check-msc",
-   "check-pstn",
-   "check-setup",
-   "sig2-anom",
-   "sig2-clean",
-   "sig3-anom",
-   "sig3-capture",
-   "sig3-clean"
+   "measure-clean",
+   "measure-new2",
+   "sig4-anom",
+   "sig4-clean"
   ],
-  "valid_flows": 3358,
-  "anomalous_flows": 3212,
-  "estimated_cells": 126,
+  "valid_flows": 1341,
+  "anomalous_flows": 1120,
+  "estimated_cells": 219,
   "variants": {
-   "basic": 143,
-   "callee-hangup": 73,
-   "busy": 77,
-   "decline": 73,
-   "cancel-ringing": 73,
-   "unavailable": 68,
-   "cfu": 72,
-   "cfb": 64,
-   "cfnr": 82,
-   "hold-resume": 61,
-   "dtmf": 75,
-   "session-refresh": 77,
-   "oir": 75,
-   "acr-rejected": 87,
-   "baoc": 107,
-   "baoc-announcement": 90,
-   "baic": 70,
-   "to-pstn": 96,
-   "from-pstn": 104,
-   "to-cs": 73,
-   "from-cs": 96,
-   "cs-to-pstn": 107,
-   "emergency": 82,
-   "conference": 79,
-   "pstn-to-cs": 105,
-   "to-pstn-busy": 71,
-   "from-pstn-busy": 120,
-   "to-pstn-decline": 86,
-   "from-pstn-decline": 95,
-   "to-pstn-cancel-ringing": 65,
-   "from-pstn-cancel-ringing": 147,
-   "to-pstn-unavailable": 86,
-   "from-pstn-unavailable": 106,
-   "to-pstn-callee-hangup": 236,
-   "from-pstn-callee-hangup": 237
+   "basic": 44,
+   "callee-hangup": 36,
+   "busy": 45,
+   "decline": 51,
+   "cancel-ringing": 33,
+   "unavailable": 41,
+   "cfu": 39,
+   "cfb": 35,
+   "cfnr": 30,
+   "hold-resume": 35,
+   "dtmf": 35,
+   "session-refresh": 36,
+   "oir": 43,
+   "acr-rejected": 45,
+   "baoc": 51,
+   "baoc-announcement": 38,
+   "baic": 33,
+   "to-pstn": 36,
+   "from-pstn": 26,
+   "to-cs": 45,
+   "from-cs": 48,
+   "cs-to-pstn": 37,
+   "emergency": 40,
+   "conference": 40,
+   "pstn-to-cs": 36,
+   "to-pstn-busy": 35,
+   "from-pstn-busy": 35,
+   "to-pstn-decline": 39,
+   "from-pstn-decline": 36,
+   "to-pstn-cancel-ringing": 52,
+   "from-pstn-cancel-ringing": 35,
+   "to-pstn-unavailable": 40,
+   "from-pstn-unavailable": 23,
+   "to-pstn-callee-hangup": 31,
+   "from-pstn-callee-hangup": 37
   },
   "anomalies": {
-   "mtas-500": 63,
-   "mtas-503": 86,
-   "mtas-no-answer": 79,
-   "mtas-slow": 85,
-   "mtas-lost-ack": 29,
-   "mtas-lost-bye": 34,
-   "asli-no-answer": 92,
-   "asli-wrong-code": 116,
-   "gtw-503": 24,
-   "gtw-no-answer": 20,
-   "msc-500": 28,
-   "ue-no-ack": 28,
-   "ue-no-prack": 29,
+   "mtas-500": 25,
+   "mtas-503": 21,
+   "mtas-no-answer": 23,
+   "mtas-slow": 20,
+   "mtas-lost-ack": 7,
+   "mtas-lost-bye": 6,
+   "asli-no-answer": 29,
+   "asli-wrong-code": 25,
+   "gtw-503": 22,
+   "gtw-no-answer": 25,
+   "msc-500": 20,
+   "ue-no-ack": 19,
+   "ue-no-prack": 20,
    "ue-wrong-rack": 32,
-   "ue-no-update": 28,
-   "ue-double-bye": 18,
-   "ue-bye-before-ack": 35,
-   "ue-malformed-sdp": 20,
-   "ue-cancel-race": 21,
-   "ue-no-bye-answer": 27,
-   "ue-no-prack-answer": 22,
-   "ibcf-403": 34,
-   "ibcf-no-answer": 32,
-   "scscf-loss": 48,
-   "icscf-delay": 56,
-   "pcscf-loss": 42,
-   "ibcf-loss": 38,
-   "capture-split": 533,
-   "capture-one-way": 175,
-   "capture-split-one-way": 607,
-   "capture-cut-end": 235,
-   "capture-cut-start": 166,
-   "capture-cut-window": 330
+   "ue-no-update": 21,
+   "ue-double-bye": 26,
+   "ue-bye-before-ack": 22,
+   "ue-malformed-sdp": 24,
+   "ue-cancel-race": 15,
+   "ue-no-bye-answer": 13,
+   "ue-no-prack-answer": 29,
+   "ibcf-403": 22,
+   "ibcf-no-answer": 25,
+   "scscf-loss": 13,
+   "icscf-delay": 21,
+   "pcscf-loss": 27,
+   "ibcf-loss": 18,
+   "mtas-forget": 24,
+   "gtw-forget": 25,
+   "ibcf-forget": 29,
+   "mtas-release": 21,
+   "mtas-loop": 41,
+   "scscf-freeze": 29,
+   "icscf-freeze": 16,
+   "mtas-freeze": 26,
+   "mtas-restart": 36,
+   "gtw-restart": 21,
+   "ibcf-restart": 39,
+   "oneway-scscf-mtas": 27,
+   "oneway-mtas-scscf": 33,
+   "oneway-icscf-scscf": 19,
+   "linkdown-scscf-mtas": 22,
+   "linkdown-ipx": 30,
+   "fragments-scscf": 21,
+   "fragments-mtas": 21,
+   "ue-radio-loss": 33,
+   "dns-missing-peer": 37
   },
   "missing_variants": [],
   "missing_anomalies": []
