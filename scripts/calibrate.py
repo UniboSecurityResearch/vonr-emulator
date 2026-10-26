@@ -312,7 +312,9 @@ def calibrate(args):
 
     # anomalous flows: anomalies, and scopes, groups, setups of the calls with an anomaly (prior: those of the valid)
     asig = AnomalySignatures(anom, w["variants"], ks)
-    anames = [a for a in catalog.ANOMALIES if a in asig.base]
+    # the anomalies that some variant of the fitted mix allows
+    anames = [a for a in catalog.ANOMALIES if a in asig.base
+              and any(catalog.compatible(a, v) for v, x in w["variants"].items() if x > 1e-4)]
     apriors = {"anomalies": normalized({a: catalog.ANOMALIES[a]["w"] for a in anames})}
     apriors.update({d: w[d] for d in DIMS})
     wa = fit_factors(apriors, apriors, t_anom, asig.mixture, args.reg)

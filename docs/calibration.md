@@ -23,8 +23,8 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
 1. the **features** of a set of flows ([`imslab/features.py`](../py/imslab/features.py)): the share of the
    flows that cross each network function, that start at each network function (where the session enters the
    observed core: a P-CSCF, the GTW, the IBCF...), that contain each message identifier (181, 182, 183, INFO, UPDATE,
-   PRACK, CANCEL, BYE, REFER, NOTIFY, SUBSCRIBE...) and each response code to INVITE; computed on the valid and on the
-   anomalous flows of the corpus;
+   PRACK, CANCEL, BYE, REFER, NOTIFY, SUBSCRIBE...), each response code to INVITE, and their length (1-4, 5-15, 16-50,
+   more than 50 messages); 52 features, computed on the valid and on the anomalous flows of the corpus;
 2. the **signatures** of the lab: the same features of the valid flows of every cell (variant, scope, group, setup)
    and of the anomalous flows of every anomaly, measured on the runs already exported (first
    `generate --uniform --anomalies 0` and `generate --uniform --anomalies 1`, about a thousand calls each); a cell with
@@ -68,4 +68,7 @@ The calibration matches the composition of the corpus (how often each kind of no
 appears), not its sequences: the flows of a calibrated run are still those of the lab, with its network functions,
 its routing and its timing. The distance that remains after the fit measures what the lab cannot produce with any mix
 of its variants, scopes, groups and anomalies: network functions or procedures of the operational networks that the
-lab does not model, or a different routing of the same calls.
+lab does not model, or a different routing of the same calls. For the SIP-Classifier corpus the largest gap is in the
+anomalous flows: almost half of them have at most 4 messages, a length that the anomalies of the network of the lab
+(faults, failures, links, misconfigurations: the network goes on with retransmissions, timeouts and error responses)
+almost never produce.

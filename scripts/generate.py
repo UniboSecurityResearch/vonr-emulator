@@ -128,8 +128,10 @@ def plan_calls(args, rnd, t0):
     # scopes, groups and setups of the calls without and with an anomaly
     dims = {d: {x: w for x, w in wts[d].items() if w > 0} for d in catalog.DIMENSIONS}
     adims = {d: {x: w for x, w in wts["anomalous"][d].items() if w > 0} for d in catalog.DIMENSIONS}
+    # the anomalies of the profile that some variant of the profile allows (an anomaly that no call of the mix can
+    # hit would leave its calls clean, below the share of the anomalies asked)
     anames = [a for a in catalog.ANOMALIES if (a in args.only_anomalies.split(",") if args.only_anomalies
-                                               else aw[a] > 0)]
+                                               else aw[a] > 0) and any(catalog.compatible(a, v) for v in vnames)]
     args.anomaly_weights = {a: aw[a] or 1 for a in anames}
     # the weights actually used, in the plan (the calibration weighs the flows of a run by them)
     args.weights_used = dict(dims, variants=dict(zip(vnames, vweights)), anomalies=args.anomaly_weights,
@@ -248,6 +250,16 @@ def draw_call(rnd, args, vnames, vweights, dims, adims, anames):
                                         for d in ("scopes", "groups", "setups")))
         if not aname or catalog.compatible(aname, vname, cell[0], cell[2]):
             return (vname, aname) + cell
+    # the scopes and setups of the profile do not allow the anomaly on these variants (e.g. a fault of the IBCF
+    # needs a call between operators or of a roamer): any scope, group and setup that allows it
+    combos = [(sc, g, su) for sc in catalog.SCOPES for g in catalog.GROUPS for su in catalog.SETUPS]
+    for _ in range(20):
+        vname = rnd.choices(cands, [weight[v] for v in cands])[0]
+        rnd.shuffle(combos)
+        for combo in combos:
+            cell = catalog.realize(vname, *combo)
+            if catalog.compatible(aname, vname, cell[0], cell[2]):
+                return (vname, aname) + cell
     return (vname, None) + cell
 
 
