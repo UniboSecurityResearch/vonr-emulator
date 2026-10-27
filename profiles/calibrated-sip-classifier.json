@@ -1,5 +1,5 @@
 {
- "name": "sip-classifier",
+ "name": "calibrated-sip-classifier",
  "description": "weights calibrated on the aggregate features of sip_dataset.csv (10000 valid and 8344 anomalous flows)",
  "created": "2026-10-26 15:13:20",
  "variants": {

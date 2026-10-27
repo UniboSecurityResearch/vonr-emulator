@@ -3,14 +3,14 @@
 circuit-switched networks, with injected anomalies - and its dataset.
 
     ./scripts/generate.py [--calls N] [--rate R] [--anomalies P] [--seed S] [--run NAME] [--plan-only]
-                          [--profile independent|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
+                          [--profile uncalibrated|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
                           [--stop-lab]
 
 The plan (plan.json) is built from the catalogue (py/imslab/catalog.py): every call
 is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) with a scope (one operator, two operators,
 a roaming party) and a group (a member of the BCC group or not), between lines chosen accordingly, with its timing; a
 fraction P of the calls gets an anomaly of the catalogue (a fault of a network function, of a user equipment or of
-the transport). The weights of the variants, scopes, groups and anomalies are those of a profile: "independent" (the
+the transport). The weights of the variants, scopes, groups and anomalies are those of a profile: "uncalibrated" (the
 catalogue, chosen without any reference corpus) or one calibrated on the aggregate statistics of a corpus
 (profiles/<name>.json, scripts/calibrate.py). The generator writes the plans of the user agents
 (plan/<device>.json), the MMTel services (control/mmtel.json), the faults of the network functions
@@ -265,14 +265,14 @@ def draw_call(rnd, args, vnames, vweights, dims, adims, anames):
 
 def weights(args):
     """Weights of the variants, anomalies, scopes, groups and setups (those of the calls with an anomaly under
-    "anomalous"): the catalogue (independent profile), a calibrated profile (profiles/<name>.json,
+    "anomalous"): the catalogue (uncalibrated profile), a calibrated profile (profiles/<name>.json,
     scripts/calibrate.py) or the same weight for all (--uniform, to measure them)."""
     w = {"variants": {v: x["w"] for v, x in catalog.VARIANTS.items()},
          "anomalies": {a: x["w"] for a, x in catalog.ANOMALIES.items()}}
     w.update({d: dict(values) for d, values in catalog.DIMENSIONS.items()})
     if args.uniform:
         w = {k: {x: 1 for x in values} for k, values in w.items()}
-    elif args.profile and args.profile != "independent":
+    elif args.profile and args.profile != "uncalibrated":
         prof = load_profile(args.profile)
         for k, values in w.items():
             w[k] = {x: prof.get(k, values).get(x, 0) for x in values}
@@ -426,9 +426,9 @@ def main():
     ap.add_argument("--rate", type=float, default=20.0, help="calls per minute (Poisson arrivals)")
     ap.add_argument("--anomalies", type=float, default=None,
                     help="fraction of calls with an anomaly (default 0.3, or the one of the profile)")
-    ap.add_argument("--profile", default="independent",
-                    help="weights of the variants and anomalies: independent (the catalogue, default) or a calibrated "
-                         "profile of profiles/ (scripts/calibrate.py), e.g. sip-classifier")
+    ap.add_argument("--profile", default="uncalibrated",
+                    help="weights of the variants and anomalies: uncalibrated (the catalogue, default) or a calibrated "
+                         "profile of profiles/ (scripts/calibrate.py), e.g. calibrated-sip-classifier")
     ap.add_argument("--uniform", action="store_true", help="every variant and anomaly with the same weight")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--run", default=None)
@@ -441,7 +441,7 @@ def main():
                     help="stop the lab (kathara lclean of this lab) when the run is over, also after an error")
     args = ap.parse_args()
     if args.anomalies is None:
-        prof = load_profile(args.profile) if args.profile != "independent" and not args.uniform else {}
+        prof = load_profile(args.profile) if args.profile != "uncalibrated" and not args.uniform else {}
         args.anomalies = prof.get("anomaly_fraction", 0.3)
     seed = args.seed if args.seed is not None else random.randrange(1 << 30)
     rnd = random.Random(seed)

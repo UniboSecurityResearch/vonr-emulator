@@ -64,7 +64,7 @@ for _base in ("busy", "decline", "cancel-ringing", "unavailable", "callee-hangup
 # the broadcast call control service (the BCCAS in its iFCs), "none" otherwise. Setup: how the caller sets up the
 # session, "precondition" (GSMA IR.92: 183, PRACK, UPDATE before the 180), "no-precondition" (reliable provisional
 # responses without preconditions), "no-100rel" (neither). The generator draws them for every call, independently of
-# the variant, with these weights (independent profile) or those of a calibrated profile (which may give the calls
+# the variant, with these weights (uncalibrated profile) or those of a calibrated profile (which may give the calls
 # with an anomaly weights of their own).
 SCOPES = {"local": 5, "inter": 3, "roaming": 2}
 GROUPS = {"none": 4, "bcc": 1}

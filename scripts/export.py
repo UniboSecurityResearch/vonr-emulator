@@ -6,7 +6,8 @@
 Reads the captures of a run, <run>/pcap/*.pcap (scripts/capture.sh), the events of the devices
 (<run>/events/*.jsonl) and the plan of the run (plan.json, written by the generator), and writes to <run>/dataset/
 (or DIR); <run> is runs/<run>, or lab/shared/runs/<run> while the run is in progress:
-  dataset.csv   Signaling Flow,Class - the format of the SIP-Classifier dataset (0 valid, 1 anomalous, 2 unknown)
+  dataset.csv   Replaced Signalling Description,label - the columns of the SIP-Classifier code (label: 0 valid,
+                1 anomalous, 2 unknown)
   dialogs.csv   one row per flow: the flow and its metadata (plan call, variant, operators of the caller and of
                 the callee, roaming, scope, group and setup of the call, injected anomaly and the network function
                 it hit, Call-IDs, ICIDs, times)
@@ -182,7 +183,7 @@ def main():
 
     with open(os.path.join(out_dir, "dataset.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["Signaling Flow", "Class"])
+        w.writerow(["Replaced Signalling Description", "label"])
         for r in rows:
             w.writerow([r["flow"], r["class"]])
     cols = ["call", "class", "variant", "orig_op", "term_op", "roaming", "scope", "group", "setup", "anomaly",

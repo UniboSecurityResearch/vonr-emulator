@@ -7,18 +7,19 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
 
 | Profile | Weights | Use |
 |---|---|---|
-| `independent` (default) | those of the catalogue, chosen without any reference corpus | a synthetic dataset independent of any operational one: transfer and generalisation tests of a classifier trained elsewhere |
-| calibrated, e.g. `sip-classifier` | fitted on the aggregate statistics of a reference corpus (`profiles/<name>.json`) | a synthetic dataset close in composition to the corpus: more data of the same kind, controlled variations of it |
+| `uncalibrated` (default) | those of the catalogue, chosen without any reference corpus | a synthetic dataset independent of any operational one: transfer and generalisation tests of a classifier trained elsewhere |
+| calibrated, e.g. `calibrated-sip-classifier` | fitted on the aggregate statistics of a reference corpus (`profiles/<name>.json`) | a synthetic dataset close in composition to the corpus: more data of the same kind, controlled variations of it |
 
 ```bash
-./5g-roaming generate --calls 1000                            # independent
-./5g-roaming generate --calls 1000 --profile sip-classifier   # calibrated
+./5g-roaming generate --calls 1000                                        # uncalibrated
+./5g-roaming generate --calls 1000 --profile calibrated-sip-classifier    # calibrated
 ```
 
 ## How a profile is calibrated
 
 [`scripts/calibrate.py`](../scripts/calibrate.py) reads a corpus in the format of the SIP-Classifier dataset (a CSV with
-`Signaling Flow` and `Class`), kept outside the repository, and uses only aggregate statistics of it:
+`Signaling Flow` and `Class`, or `Replaced Signalling Description` and `label`), kept outside the repository, and uses
+only aggregate statistics of it:
 
 1. the **features** of a set of flows ([`imslab/features.py`](../py/imslab/features.py)): the share of the
    flows that cross each network function, that start at each network function (where the session enters the
@@ -32,7 +33,7 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
    variant;
 3. the **fit of the valid flows**: the weights of the variants, scopes, groups and setups, each non-negative and
    summing to one, whose mixture of cell signatures is closest to the features of the valid flows of the corpus
-   (least squares, with a small pull towards the independent weights, `--reg`); the four sets of weights are fitted
+   (least squares, with a small pull towards the uncalibrated weights, `--reg`); the four sets of weights are fitted
    in turn until they settle;
 4. the **fit of the anomalous flows**: the weights of the anomalies and the scopes, groups and setups of the calls
    with an anomaly (an operational corpus may concentrate its anomalies on some kinds of calls), fitted in the same
@@ -55,8 +56,8 @@ corpus flows that cross network functions the lab does not have (`TSC`, `SLEVOOS
 contains flows of the corpus.
 
 ```bash
-./5g-roaming calibrate --dataset ~/data/sip_dataset.csv --name sip-classifier
-./5g-roaming calibrate --compare <run> --profile sip-classifier    # a run next to the corpus of the profile
+./5g-roaming calibrate --dataset ~/data/sip_dataset.csv --name calibrated-sip-classifier
+./5g-roaming calibrate --compare <run> --profile calibrated-sip-classifier    # a run next to the corpus of the profile
 ```
 
 The comparison prints the features of the valid and anomalous flows of a run next to those of the corpus, and their

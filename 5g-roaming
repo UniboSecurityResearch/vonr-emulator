@@ -48,7 +48,7 @@ case $cmd in
 			if [[ -f $d/dataset/dataset.csv ]]; then
 				python3 - "$d/dataset/dataset.csv" "$r" <<'PY'
 import collections, csv, sys
-c = collections.Counter(r["Class"] for r in csv.DictReader(open(sys.argv[1])))
+c = collections.Counter(r.get("label", r.get("Class")) for r in csv.DictReader(open(sys.argv[1])))
 print(f"{sys.argv[2]:28} {sum(c.values()):6} flows: {c['0']} valid, {c['1']} anomalous, {c['2']} unknown")
 PY
 			else

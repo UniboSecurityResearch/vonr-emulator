@@ -2,10 +2,11 @@
 """calibrate.py: a profile of the generator calibrated on a reference corpus of signalling flows (e.g. the dataset of
 the SIP-Classifier paper), from aggregate statistics only; and the comparison of a run with the corpus of a profile.
 
-    ./scripts/calibrate.py --dataset PATH [--name sip-classifier] [--runs RUN,...] [--reg 0.05] [--anomalous-share 0.25]
-    ./scripts/calibrate.py --compare RUN [--profile sip-classifier]
+    ./scripts/calibrate.py --dataset PATH [--name calibrated-sip-classifier] [--runs RUN,...] [--reg 0.05] [--anomalous-share 0.25]
+    ./scripts/calibrate.py --compare RUN [--profile calibrated-sip-classifier]
 
-PATH is a CSV with the columns "Signaling Flow" and "Class" (0 valid, 1 anomalous, 2 unknown), kept outside the
+PATH is a CSV of flows and labels (0 valid, 1 anomalous, 2 unknown): the columns "Signaling Flow" and "Class" of
+the published dataset, or "Replaced Signalling Description" and "label" of the SIP-Classifier code; kept outside the
 repository. The script computes the share of the flows with each feature (imslab.features: network functions, first
 network function, messages, response codes to INVITE) among the valid and among the anomalous flows of the corpus.
 From the flows exported by the runs of the lab (runs/*/dataset/dialogs.csv, or
@@ -13,7 +14,7 @@ the runs given) it measures the same features for the cells of the calls (varian
 setup) and for the anomalies, and finds the weights whose mixture is closest to the corpus:
 
   - valid flows: the weights of the variants, scopes, groups and setups (each non-negative, summing to one) that
-    minimise the squared distance of the features, plus reg times the distance from the weights of the independent
+    minimise the squared distance of the features, plus reg times the distance from the weights of the uncalibrated
     profile (the catalogue), fitted in turn; a cell with too few flows is estimated from its variant and the main
     effects of its scope, group and setup;
   - anomalous flows: the weights of the anomalies and the scopes, groups and setups of the calls with an anomaly,
@@ -115,11 +116,20 @@ def add(a, b, scale=1.0):
     return [x + scale * y for x, y in zip(a, b)]
 
 
+FLOW_COLUMNS = ("Replaced Signalling Description", "Signaling Flow")
+LABEL_COLUMNS = ("label", "Class")
+
+
+def column(row, names):
+    return next((row[n] for n in names if n in row), None)
+
+
 def corpus_features(path):
     valid, anomalous = [], []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
-            (valid if r.get("Class") == "0" else anomalous if r.get("Class") == "1" else []).append(r["Signaling Flow"])
+            label, flow = column(r, LABEL_COLUMNS), column(r, FLOW_COLUMNS)
+            (valid if label == "0" else anomalous if label == "1" else []).append(flow)
     other = sum(1 for fl in valid + anomalous if any(n in fl.replace(":", ",").split(",") for n in features.OTHER_NFS))
     return valid, anomalous, other
 
@@ -389,14 +399,14 @@ def compare(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--dataset", help="CSV of the reference corpus (Signaling Flow, Class)")
-    ap.add_argument("--name", default="sip-classifier")
+    ap.add_argument("--dataset", help="CSV of the reference corpus (flows and labels)")
+    ap.add_argument("--name", default="calibrated-sip-classifier")
     ap.add_argument("--runs", help="runs whose flows give the signatures (default: every exported run)")
-    ap.add_argument("--reg", type=float, default=0.05, help="pull towards the weights of the independent profile")
+    ap.add_argument("--reg", type=float, default=0.05, help="pull towards the weights of the uncalibrated profile")
     ap.add_argument("--anomalous-share", type=float, default=0.25,
                     help="share of anomalous flows of a calibrated run (the class balance of the corpus is not used)")
     ap.add_argument("--compare", metavar="RUN", help="compare the flows of a run with the corpus of --profile")
-    ap.add_argument("--profile", default="sip-classifier")
+    ap.add_argument("--profile", default="calibrated-sip-classifier")
     args = ap.parse_args()
     if args.compare:
         compare(args)

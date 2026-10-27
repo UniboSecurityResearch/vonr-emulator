@@ -23,7 +23,8 @@ captured in the IMS cores and exported as signalling flows in the format of the 
   reproducible from a seed.
 - **Dataset**: the flows of the sessions between the IMS network functions (the identifiers of the network functions
   and messages of [1]), with labels (valid, anomalous, unknown) and metadata (variant, operators, roaming, anomaly).
-- **Two profiles**: weights independent of any corpus, or calibrated on the aggregate statistics of a reference corpus.
+- **Two profiles**: `uncalibrated` (weights independent of any corpus) or calibrated on the aggregate statistics of a
+  reference corpus (`calibrated-sip-classifier`).
 
 ## Quick start
 
@@ -38,7 +39,7 @@ RAM for the 96 devices.
 ./5g-roaming stop
 ```
 
-The dataset of a run is in `runs/<run>/dataset/`: `dataset.csv` (`Signaling Flow,Class`) and `dialogs.csv`
+The dataset of a run is in `runs/<run>/dataset/`: `dataset.csv` (`Replaced Signalling Description,label`) and `dialogs.csv`
 (the flows with their metadata). An example of a valid flow, a call between two subscribers of the same operator:
 
 ```

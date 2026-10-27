@@ -5,8 +5,8 @@
 ## A run
 
 ```bash
-./5g-roaming generate --calls 500 --rate 30              # independent profile, 30% of the calls with an anomaly
-./5g-roaming generate --calls 500 --profile sip-classifier  # weights calibrated on a reference corpus
+./5g-roaming generate --calls 500 --rate 30                          # uncalibrated profile, 30% of the calls with an anomaly
+./5g-roaming generate --calls 500 --profile calibrated-sip-classifier  # weights calibrated on a reference corpus
 ```
 
 [`scripts/generate.py`](../scripts/generate.py) plans the calls, writes the plans of the user agents and the
@@ -17,7 +17,7 @@ anomalies in their windows, waits for the last call and exports the dataset. Opt
 |---|---|
 | `--calls N`, `--rate R` | number of calls, arrivals per minute (Poisson) |
 | `--anomalies P` | share of the calls with an anomaly (default 0.3, or the one of the profile) |
-| `--profile NAME` | `independent` (the catalogue, default) or a calibrated profile of `profiles/` |
+| `--profile NAME` | `uncalibrated` (the catalogue, default) or a calibrated profile of `profiles/` |
 | `--uniform` | every variant, scope, group, setup and anomaly with the same weight (to measure their signatures) |
 | `--only V,...`, `--only-anomalies A,...` | only these variants or anomalies |
 | `--seed S`, `--run NAME`, `--plan-only`, `--li-targets N` | reproducibility, name, plan without running it, lawful interception targets |
@@ -34,7 +34,7 @@ and setup that allows it is taken.
 ## Variants
 
 The catalogue is [`py/imslab/catalog.py`](../py/imslab/catalog.py). Every variant has a weight in
-the independent profile and the expected final response of the caller:
+the uncalibrated profile and the expected final response of the caller:
 
 | Group | Variants |
 |---|---|
@@ -92,7 +92,7 @@ captures of the IMS network functions (`pcap/`, each message captured once, at i
 run is in progress it is in `lab/shared/runs/<run>/`, where the devices read their plans and write their captures and
 events; at the end the generator moves it to `runs/`:
 
-- `dataset/dataset.csv`: `Signaling Flow,Class`, the format of the SIP-Classifier dataset;
+- `dataset/dataset.csv`: `Replaced Signalling Description,label`, the columns of the SIP-Classifier code;
 - `dataset/dialogs.csv`: the same flows with their metadata (plan call, variant, operators of the caller and of the
   callee, roaming, scope, group and setup, anomaly and affected network function, faults applied, final and expected
   response, length, Call-IDs, IMS charging identifiers).
@@ -107,7 +107,7 @@ servers.
 
 ### Labels
 
-| Class | Meaning |
+| `label` | Meaning |
 |---|---|
 | 0 valid | no anomaly concerns the call, and it ended as its variant expects |
 | 1 anomalous | an anomaly concerns the call (applied fault, equipment fault, window of an anomaly of the network that the flow crosses) and is visible: the final response is not the expected one, or the flow is not one of the flows of the clean calls of the same variant between the same operators (of this run and of the earlier ones) |
