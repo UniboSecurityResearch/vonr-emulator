@@ -8,7 +8,6 @@ response codes to INVITE it contains and its length (one of LENGTHS, in messages
 their means (the share of flows with each feature).
 """
 import collections
-import statistics
 
 NFS = ("ASLI", "ATCF", "BCCAS", "ECSCF", "GTW", "IBCF", "ICSCF", "MSC", "MTAS", "OPBMRF", "PCSCF", "SCSCF")
 # network functions of the operational corpus that the lab does not have
@@ -58,26 +57,3 @@ def mean_features(flows):
         acc.update(flow_features(fl))
     n = len(flows) or 1
     return {k: acc[k] / n for k in keys()}, len(flows)
-
-
-def summary(flows):
-    """Statistics of a set of flows for the reports: lengths, network functions and messages."""
-    flows = list(flows)
-    lengths = [len(steps(f)) for f in flows]
-    nf_count, msg_count = collections.Counter(), collections.Counter()
-    for f in flows:
-        for a, b, m in steps(f):
-            nf_count[a] += 1
-            nf_count[b] += 1
-            msg_count[m] += 1
-    return {
-        "flows": len(flows),
-        "unique": len(set(flows)),
-        "length_min": min(lengths) if lengths else 0,
-        "length_median": statistics.median(lengths) if lengths else 0,
-        "length_max": max(lengths) if lengths else 0,
-        "network_functions": dict(nf_count.most_common()),
-        "messages": len({m.split("-")[0] for m in msg_count}),
-        "response_codes": len({m.split("-")[1] for m in msg_count if "-" in m}),
-        "other_nfs": {n: nf_count.get(n, 0) for n in OTHER_NFS if nf_count.get(n)},
-    }
