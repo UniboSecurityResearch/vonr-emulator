@@ -30,7 +30,7 @@ captured in the IMS cores and exported as signalling flows in the format of the 
 
 Requirements: Linux, Docker, [Kathara](https://www.kathara.org/), the images of the
 [5G-MCPTT](https://github.com/UniboSecurityResearch/5G-MCPTT) repository (`./images/build.sh` there) and about 4 GB of
-RAM for the 96 devices.
+RAM for the 96 devices. Step by step, from a clean host: [Installation](docs/installation.md).
 
 ```bash
 ./5g-roaming start --wait                          # the lab, until every UE is registered
@@ -48,9 +48,9 @@ PCSCF,SCSCF,I:SCSCF,PCSCF,T:SCSCF,ASLI,I:ASLI,SCSCF,T:ASLI,SCSCF,I-500:SCSCF,ASL
 
 ## Documentation
 
-[docs/](docs/README.md): [architecture](docs/architecture.md), [IMS signalling](docs/signalling.md),
-[generator and dataset](docs/dataset.md), [profiles and calibration](docs/calibration.md),
-[development](docs/development.md).
+[docs/](docs/README.md): [installation](docs/installation.md), [architecture](docs/architecture.md),
+[IMS signalling](docs/signalling.md), [generator and dataset](docs/dataset.md),
+[profiles and calibration](docs/calibration.md), [development](docs/development.md).
 
 ## Limitations
 
