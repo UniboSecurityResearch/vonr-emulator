@@ -4,9 +4,8 @@ The generator writes the faults of a run to /shared/control/faults.json, a list 
   {"id": "f12", "device": "a_mtas", "type": "reply", "code": 500, "start": <epoch>, "end": <epoch>,
    "caller": "393100000001", "callee": "393200000002", "prob": 1.0}
 and the devices read it again when it changes. A fault applies to the new calls (or to the messages) of the
-device within [start, end) whose caller (From / P-Asserted-Identity) and callee (Request-URI / To) match the
-given numbers (any, when missing) and, for an application server, whose session case (sescase of the P-Served-User:
-orig, term) is the given one. Types:
+device within [start, end) whose caller and callee match the given numbers (any, when missing; parties()) and, for
+an application server, whose session case (sescase of the P-Served-User: orig, term) is the given one. Types:
   reply     the initial INVITE is answered with code (after delay seconds, 100 Trying first unless no_trying)
   drop      the initial INVITE is not answered at all (the S-CSCF times out: 408, DefaultHandling)
   delay     the initial INVITE is processed after delay seconds (slow application server)
@@ -23,11 +22,36 @@ the dataset exporter labels the dialog with it.
 import json
 import os
 import random
+import re
 import time
 
 from . import sip as s
 
 PATH = "/shared/control/faults.json"
+IPV4 = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def parties(msg):
+    """(numbers that can be the caller, numbers that can be the callee, the callee served) of a message, to match a
+    fault.
+
+    An initial INVITE goes from the caller (P-Asserted-Identity, From) to the callee served by this pass of the
+    session: its Request-URI when it is a public identity, the To when it is a registered contact (sip:<IMSI>@<address
+    of the UE>, the terminating leg of a roamer) or the address of a network function. The To also names the callee
+    the caller dialled when the session was forwarded (the Request-URI is then the target of the diversion): a
+    network function that sees the call once (IBCF, GTW, MSC) matches either, an application server with a session
+    case only the callee served, or a diverted session would match again on its new originating pass. Every other
+    message (in-dialog requests, responses) carries the numbers of the dialog in From and To, in the direction of the
+    request that carries them (a BYE of the callee has the callee in From); its Request-URI is a contact."""
+    pai = s.number_of(s.uri_of(msg.get("P-Asserted-Identity")))
+    frm = s.number_of(s.uri_of(msg.get("From")))
+    to = s.number_of(s.uri_of(msg.get("To")))
+    if msg.is_request and msg.method == "INVITE" and msg.to_tag is None:
+        public = msg.ruri.startswith("tel:") or not IPV4.match(s.uri_host(msg.ruri))
+        served = (s.number_of(msg.ruri) if public else "") or to
+        return {pai, frm} - {""}, {served, to} - {""}, {served} - {""}
+    both = {pai, frm, to} - {""}
+    return both, both, both
 
 
 class Faults:
@@ -65,17 +89,15 @@ class Faults:
     def active(self, msg, types):
         self._load()
         now = time.time()
-        caller = s.number_of(s.uri_of(msg.get("P-Asserted-Identity"))) or s.number_of(s.uri_of(msg.get("From")))
-        callee = s.number_of(msg.ruri) if msg.is_request else ""
-        callee = callee or s.number_of(s.uri_of(msg.get("To")))
+        callers, callees, served = parties(msg)
         for f in self.faults:
             if f.get("type") not in types:
                 continue
             if not f.get("start", 0) <= now < f.get("end", 1e12):
                 continue
-            if f.get("caller") and f["caller"] != caller:
+            if f.get("caller") and f["caller"] not in callers:
                 continue
-            if f.get("callee") and f["callee"] != callee:
+            if f.get("callee") and f["callee"] not in (served if f.get("sescase") else callees):
                 continue
             if f.get("sescase") and msg.is_request and msg.method == "INVITE" and \
                     s.param(msg.get("P-Served-User"), "sescase") != f["sescase"]:

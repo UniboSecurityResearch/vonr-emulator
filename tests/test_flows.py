@@ -139,6 +139,32 @@ def test_calibration_fit():
     assert abs(got[0] - 0.3) < 1e-3 and abs(got[1] - 0.7) < 1e-3
 
 
+def test_calibration_weights_anomalies_by_flows():
+    import calibrate
+    # an anomaly that splits the call in two legs gives twice the anomalous flows of one call
+    per_call = {"split": 2.0, "plain": 1.0}
+    q = calibrate.flows_weights({"split": 0.5, "plain": 0.5}, per_call)
+    assert abs(q["split"] - 2 / 3) < 1e-9
+    p = calibrate.calls_weights(q, per_call)
+    assert abs(p["split"] - 0.5) < 1e-9 and abs(p["plain"] - 0.5) < 1e-9
+
+
+def test_calibration_shrinks_signatures_resting_on_few_flows():
+    import calibrate
+    ks = ["msg:B"]
+    # three flows of one anomaly, one of them (with a BYE) of the only variant of the fitted mix: its importance
+    # weight alone would make the signature that flow
+    flow_bye, flow_no = "PCSCF,SCSCF,I:SCSCF,PCSCF,B", "PCSCF,SCSCF,I"
+    rows = [{"anomaly": "a", "variant": v, "flow": f, "scope": "local", "group": "none", "setup": "precondition",
+             "_pv": {"basic": 1 / 3, "busy": 1 / 3, "decline": 1 / 3}}
+            for v, f in (("basic", flow_bye), ("busy", flow_no), ("decline", flow_no))]
+    wv = {"basic": 1.0}
+    raw = calibrate.AnomalySignatures(rows, wv, ks, shrink=0).base["a"][0]
+    shrunk = calibrate.AnomalySignatures(rows, wv, ks, shrink=5).base["a"][0]
+    plain = 1 / 3
+    assert raw > 0.9 and plain < shrunk < raw
+
+
 def test_current_run_tells_apart_runs_with_the_same_name(tmp_path, monkeypatch):
     import os
     from imslab import runlog

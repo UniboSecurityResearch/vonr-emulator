@@ -1,0 +1,37 @@
+Kathara lab 5G-MCPTT - PyHSS 1.0.2: Diameter requests forwarded without waiting
+(to be applied after pyhss-diameter-framing.patch)
+
+inboundDataWorker() collected the received Diameter messages for 0.1 s and only then queued them
+in redis for hssService: every UAR, MAR, SAR and LIR waited for the end of the window, about 50 ms
+on average, more with the logging. With the PSIs in the HSS (pyhss-psi-lir.patch) every request
+to an MC server costs a LIR, so a private MCPTT call took about 270 ms to set up instead of 30.
+The worker now forwards a message as soon as it arrives, together with those already queued, so
+under load they still travel in batches. Measured in the lab: LIR median 82 -> 1.6 ms.
+
+--- a/services/diameterService.py
++++ b/services/diameterService.py
+@@ -257,17 +257,19 @@
+ 
+     async def inboundDataWorker(self, coroutineUuid: str) -> bool:
+         """
+-        Collects messages from the memory queue, performs peer validation and fires off to redis every 0.1 seconds.
++        Collects messages from the memory queue, performs peer validation and fires off to redis.
++        5G-MCPTT: as soon as a message arrives, together with the ones already queued (it used to wait
++        for the end of a 0.1 s window, which added about 50 ms to every Cx request).
+         """
+-        batchInterval = 0.1
+         inboundQueueName = f"diameter-inbound"
+         while True:
+             try:
+-                nextSendTime = time.time() + batchInterval
+                 messageList = []
+-                while time.time() < nextSendTime:
++                batch = [await(self.sharedQueue.get())]
++                while not self.sharedQueue.empty() and len(batch) < 100:
++                    batch.append(self.sharedQueue.get_nowait())
++                for inboundData in batch:
+                     try:
+-                        inboundData = await(asyncio.wait_for(self.sharedQueue.get(), timeout=nextSendTime - time.time()))
+                         inboundHex = inboundData.get('diameter-inbound', '').hex()
+                         inboundData['diameter-inbound'] = inboundHex
+                         clientAddress = inboundData.get('clientAddress', '')

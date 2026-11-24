@@ -2,7 +2,8 @@
 """calibrate.py: a profile of the generator calibrated on a reference corpus of signalling flows (e.g. the dataset of
 the SIP-Classifier paper), from aggregate statistics only; and the comparison of a run with the corpus of a profile.
 
-    ./scripts/calibrate.py --dataset PATH [--name calibrated-sip-classifier] [--runs RUN,...] [--reg 0.05] [--anomalous-share 0.25]
+    ./scripts/calibrate.py --dataset PATH [--name calibrated-sip-classifier] [--runs RUN,...] [--anomaly-runs RUN,...]
+                           [--reg 0.05] [--anomalous-share 0.25]
     ./scripts/calibrate.py --compare RUN [--profile calibrated-sip-classifier]
 
 PATH is a CSV of flows and labels (0 valid, 1 anomalous, 2 unknown): the columns "Signaling Flow" and "Class" of
@@ -19,7 +20,10 @@ setup) and for the anomalies, and finds the weights whose mixture is closest to 
     effects of its scope, group and setup;
   - anomalous flows: the weights of the anomalies and the scopes, groups and setups of the calls with an anomaly,
     fitted in turn in the same way: the features of an anomaly are measured on its flows weighted by the fitted mix
-    of the variants, plus the main effects of the scope, group and setup of the call;
+    of the variants (pulled towards their plain mean when the weights rest on a few flows), plus the main effects of
+    the scope, group and setup of the call. The anomalies are fitted as shares of the anomalous flows, as a run
+    produces them, and turned into weights of the calls with the anomalous flows that each gives per call (more than
+    one when the legs are split, fewer when it often has no visible effect);
   - the share of the calls with an anomaly: the one that gives the share of anomalous flows asked (--anomalous-share),
     given how many anomalous flows an anomaly gives per call and how often it has no visible effect. The balance of
     the classes of the corpus is not calibrated: a corpus curated for validation (as the SIP-Classifier one) has as
@@ -31,7 +35,13 @@ the fitted mixture, and the share of the corpus flows that cross network functio
 holds flows of the corpus.
 
 Before a calibration, measure every cell and anomaly: ./scripts/generate.py --uniform --anomalies 0 and
-./scripts/generate.py --uniform --anomalies 1, about a thousand calls each.
+./scripts/generate.py --uniform --anomalies 1, about a thousand calls each. The flows of an anomaly depend on the
+call it hits, and a calibrated mix of the variants is far from the uniform one: the importance weights then rest on a
+few flows of each anomaly, and a fit on them chooses the anomalies whose few flows happen to look like the corpus
+(the flows of a calibrated run are then much farther from the corpus than the fit says). So measure the anomalies
+again on the calls of the profile (./scripts/generate.py --profile NAME --uniform-anomalies --anomalies 1) and
+calibrate again with those flows for the anomalies (--anomaly-runs), the same --runs for the valid flows: the mix of
+the variants is then the one of the measurement, and the signatures of the anomalies rest on all their flows.
 """
 import argparse
 import collections
@@ -47,6 +57,7 @@ sys.path.insert(0, os.path.join(ROOT, "py"))
 from imslab import catalog, features  # noqa: E402
 
 MIN_SAMPLES = 3        # flows of a cell or of an anomaly for its own signature
+SHRINK = 5             # effective flows at which the signature of an anomaly weighs as much as its plain mean
 MIN_EFFECT = 8         # flows of a subset for a main effect (a scope, group or setup on a variant or an anomaly)
 DIMS = ("scopes", "groups", "setups")
 FIELD = {"scopes": "scope", "groups": "group", "setups": "setup"}
@@ -220,27 +231,40 @@ class AnomalySignatures:
     """Features of the anomalous flows of each anomaly, weighted by the fitted mix of the variants with respect to the
     variants of their runs (importance weights, with a floor so that every anomaly keeps its flows), and the main
     effects of the scope, group and setup of the call on them. In a calibrated run the calls of an anomaly are those
-    of the variants, scopes, groups and setups it can hit (catalog.compatible, as the generator draws them)."""
+    of the variants, scopes, groups and setups it can hit (catalog.compatible, as the generator draws them).
 
-    def __init__(self, rows, wv, ks):
+    With a mix of variants far from the one of the measurements, the importance weights of an anomaly rest on a few
+    flows (its effective flows, (sum w)^2 / sum w^2): its signature is then pulled towards the plain mean of its
+    flows, with the weight shrink / (effective flows + shrink), so that the fit does not follow the noise of one or two
+    flows.
+
+    The mixture is the one of the anomalous flows: its weights (the factor "anomalies") are shares of the anomalous
+    flows, not of the calls; calls_weights() turns them into the weights of the calls, given the anomalous flows that
+    an anomaly gives per call (more than one when the legs are split, fewer when it has no visible effect)."""
+
+    def __init__(self, rows, wv, ks, shrink=SHRINK):
         self.ks, self.wv, self.cache = ks, wv, {}
         by = collections.defaultdict(list)
         for r in rows:
             by[r["anomaly"]].append(r)
         weight = {id(r): wv.get(r["variant"], 0) / r["_pv"][r["variant"]] for r in rows if r["_pv"].get(r["variant"])}
         floor = 0.02 * sum(weight.values()) / max(1, len(weight))
-        self.base, self.delta, self.count = {}, {}, {}
+        self.base, self.delta, self.count, self.effective_flows = {}, {}, {}, {}
         for a, rs in by.items():
             self.count[a] = len(rs)
             if len(rs) < MIN_SAMPLES:
                 continue
-            acc, tot = [0.0] * len(ks), 0.0
+            acc, tot, sq = [0.0] * len(ks), 0.0, 0.0
             for r in rs:
                 x = weight.get(id(r), 0) + floor
                 acc = add(acc, vec(features.flow_features(r["flow"]), ks), x)
                 tot += x
-            self.base[a] = [x / tot for x in acc]
+                sq += x * x
             plain = mean_vec([r["flow"] for r in rs], ks)
+            ess = tot * tot / sq if sq else 0.0
+            lam = ess / (ess + shrink) if ess + shrink else 1.0
+            self.effective_flows[a] = ess
+            self.base[a] = [lam * x / tot + (1 - lam) * y for x, y in zip(acc, plain)]
             for d in DIMS:
                 for val in catalog.DIMENSIONS[d]:
                     sub = [r["flow"] for r in rs if r[FIELD[d]] == val]
@@ -283,6 +307,39 @@ class AnomalySignatures:
         return out
 
 
+def flows_per_call(anom, planned):
+    """Anomalous flows that an anomaly gives per planned call, in the measurement runs."""
+    flows_of = collections.Counter(r["anomaly"] for r in anom)
+    return {a: flows_of[a] / planned[a] for a in flows_of if planned[a]}
+
+
+def calls_weights(q, per_call):
+    """Weights of the calls with each anomaly that give the shares q of the anomalous flows."""
+    return normalized({a: x / per_call[a] for a, x in q.items() if per_call.get(a)})
+
+
+def flows_weights(p, per_call):
+    """Shares of the anomalous flows given by the weights p of the calls with each anomaly."""
+    return normalized({a: x * per_call.get(a, 0) for a, x in p.items()})
+
+
+def fit_anomalous(anom, planned, w, t_anom, reg, shrink=SHRINK):
+    """The anomalies and the scopes, groups and setups of the calls with an anomaly that best give the features of
+    the anomalous flows of the corpus, given the fitted mix of the variants w: (weights of the calls, the factors as
+    fitted with the shares of the anomalous flows, the signatures)."""
+    asig = AnomalySignatures(anom, w["variants"], features.keys(), shrink)
+    per_call = flows_per_call(anom, planned)
+    # the anomalies that some variant of the fitted mix allows
+    anames = [a for a in catalog.ANOMALIES if a in asig.base and per_call.get(a)
+              and any(catalog.compatible(a, v) for v, x in w["variants"].items() if x > 1e-4)]
+    prior = flows_weights({a: catalog.ANOMALIES[a]["w"] for a in anames}, per_call)
+    apriors = {"anomalies": prior}
+    apriors.update({d: w[d] for d in DIMS})
+    wq = fit_factors(apriors, apriors, t_anom, asig.mixture, reg)
+    wa = dict(wq, anomalies=calls_weights(wq["anomalies"], per_call))
+    return wa, wq, asig
+
+
 def pct(d):
     return {x: round(p * 100, 3) for x, p in d.items()}
 
@@ -307,8 +364,11 @@ def calibrate(args):
 
     names = args.runs.split(",") if args.runs else sorted(os.listdir(RUNS))
     rows, planned, used = load_runs(names)
+    arows, aused = rows, used
+    if args.anomaly_runs:
+        arows, planned, aused = load_runs(args.anomaly_runs.split(","))
     clean = [r for r in rows if r["class"] == "0" and not r["anomaly"]]
-    anom = [r for r in rows if r["class"] == "1" and r["anomaly"] in catalog.ANOMALIES]
+    anom = [r for r in arows if r["class"] == "1" and r["anomaly"] in catalog.ANOMALIES]
     sig = CellSignatures(clean, ks)
     vnames = [v for v in catalog.VARIANTS if sig.has(v)]
     if not vnames or not anom:
@@ -321,14 +381,8 @@ def calibrate(args):
     mix_v = valid_mixture(sig)(w)
 
     # anomalous flows: anomalies, and scopes, groups, setups of the calls with an anomaly (prior: those of the valid)
-    asig = AnomalySignatures(anom, w["variants"], ks)
-    # the anomalies that some variant of the fitted mix allows
-    anames = [a for a in catalog.ANOMALIES if a in asig.base
-              and any(catalog.compatible(a, v) for v, x in w["variants"].items() if x > 1e-4)]
-    apriors = {"anomalies": normalized({a: catalog.ANOMALIES[a]["w"] for a in anames})}
-    apriors.update({d: w[d] for d in DIMS})
-    wa = fit_factors(apriors, apriors, t_anom, asig.mixture, args.reg)
-    mix_a = asig.mixture(wa)
+    wa, wq, asig = fit_anomalous(anom, planned, w, t_anom, args.reg)
+    mix_a = asig.mixture(wq)
     # share of the calls with an anomaly: an anomaly gives m anomalous flows per call (more than one when the legs
     # are split) and leaves i valid flows (when it has no visible effect); a clean call gives one valid flow
     flows_of = collections.Counter(r["anomaly"] for r in anom)
@@ -354,10 +408,12 @@ def calibrate(args):
                          "corpus_anomalous": round(t_anom[i], 4), "lab_anomalous": round(mix_a[i], 4)}
                      for i, k in enumerate(ks)},
         "error": {"valid": round(distance(mix_v, t_valid), 4), "anomalous": round(distance(mix_a, t_anom), 4)},
-        "signatures": {"runs": used, "valid_flows": len(clean), "anomalous_flows": len(anom),
+        "signatures": {"runs": used, "anomaly_runs": aused, "valid_flows": len(clean), "anomalous_flows": len(anom),
                        "estimated_cells": len(sig.estimated),
                        "variants": {v: sig.count.get((v,), 0) for v in catalog.VARIANTS},
                        "anomalies": {a: asig.count.get(a, 0) for a in catalog.ANOMALIES},
+                       "anomalies_effective_flows": {a: round(x, 1) for a, x in asig.effective_flows.items()},
+                       "shrink": SHRINK,
                        "missing_variants": [v for v in catalog.VARIANTS if not sig.has(v)],
                        "missing_anomalies": [a for a in catalog.ANOMALIES if a not in asig.base]},
     }
@@ -366,7 +422,8 @@ def calibrate(args):
     with open(path, "w") as f:
         json.dump(profile, f, indent=1)
     print(f"corpus: {len(valid)} valid, {len(anomalous)} anomalous flows ({other} cross network functions not in "
-          f"the lab); signatures: runs {', '.join(used)}, {len(clean)} valid and {len(anom)} anomalous flows")
+          f"the lab); signatures: {len(clean)} valid flows of {', '.join(used)}, {len(anom)} anomalous flows of "
+          f"{', '.join(aused)}")
     table(ks, [t_valid, mix_v, t_anom, mix_a], ["corpus 0", "lab 0", "corpus 1", "lab 1"])
     print(f"distance: valid {profile['error']['valid']}, anomalous {profile['error']['anomalous']}")
     for d in DIMS:
@@ -402,6 +459,8 @@ def main():
     ap.add_argument("--dataset", help="CSV of the reference corpus (flows and labels)")
     ap.add_argument("--name", default="calibrated-sip-classifier")
     ap.add_argument("--runs", help="runs whose flows give the signatures (default: every exported run)")
+    ap.add_argument("--anomaly-runs", help="runs whose flows give the signatures of the anomalies (default: --runs), "
+                                           "e.g. one of generate.py --profile NAME --uniform-anomalies")
     ap.add_argument("--reg", type=float, default=0.05, help="pull towards the weights of the uncalibrated profile")
     ap.add_argument("--anomalous-share", type=float, default=0.25,
                     help="share of anomalous flows of a calibrated run (the class balance of the corpus is not used)")

@@ -1,0 +1,19 @@
+Kathara lab 5G-MCPTT - OpenSIPS 3.6.0: longer Path header in the registrar
+
+The registrar keeps the Path of a REGISTER in a buffer of MAX_PATH_SIZE (255) characters and
+rejects longer ones ("Overall Path body exceeds max. length of 255", 500 to the REGISTER). With
+the topology hiding of the IBCFs (scenario s3, TS 24.229 clause 5.10.4) the Path of a roaming
+user carries the encrypted token of the visited network and is longer than that. The buffer
+is now 1024 characters, as MAX_URI_SIZE.
+
+--- a/config.h
++++ b/config.h
+@@ -75,7 +75,7 @@
+ 
+ #define MAX_URI_SIZE 1024	/*!< used when rewriting URIs */
+ 
+-#define MAX_PATH_SIZE 255	/*!< maximum length of Path header */
++#define MAX_PATH_SIZE 1024	/*!< maximum length of Path header */
+ 
+ #define MY_VIA "Via: SIP/2.0/UDP "
+ #define MY_VIA_LEN (sizeof(MY_VIA) - 1)

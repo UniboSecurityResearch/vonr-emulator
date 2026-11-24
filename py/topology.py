@@ -1,4 +1,4 @@
-"""Topology of the 5G-roaming lab: operators, devices, collision domains and addresses.
+"""Topology of the 5G-sip lab: operators, devices, collision domains and addresses.
 
 The single source of the structure of the lab. scripts/genlab.py writes lab/lab.conf, the device
 startups, the device folders and lab/shared/env/*.env from it; the dataset exporter maps the captured
@@ -17,7 +17,7 @@ Collision domains of an operator <op> (third octet of its <net>.0.0/16):
   <op>_ims    .6   IMS core, application servers, IBCF, router
 """
 
-IMAGE = "5g-mcptt/{}:1.0"
+IMAGE = "5g-sip/{}:1.0"
 
 # Operators. net: first two octets of the lab networks; ue_net: of the UE pool (ims DNN, a /24);
 # ipx: host number of the router on ipx (the IBCF is ipx + 1); msisdn / cs_msisdn: prefix of the

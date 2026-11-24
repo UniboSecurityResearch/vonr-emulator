@@ -1,0 +1,130 @@
+Kathara lab 5G-MCPTT - OpenSIPS 3.6.0: rest_patch() in rest_client
+
+rest_client sends GET, POST and PUT only. The P-CSCF changes the priority of the voice N5 AppSession of
+an MCPTT session when an emergency or imminent peril is declared or cancelled in the session (re-INVITE
+with a new Resource-Priority, TS 24.379 clause 10.1.1.4.7) with Npcf_PolicyAuthorization_Update, an
+HTTP PATCH (TS 29.514 clause 4.2.3). rest_patch(url, body, [ctype], body_pv, [ctype_pv], [code_pv]) is
+rest_put() with the PATCH method.
+
+diff --git a/modules/rest_client/rest_client.c b/modules/rest_client/rest_client.c
+--- a/modules/rest_client/rest_client.c
++++ b/modules/rest_client/rest_client.c
+@@ -96,6 +96,8 @@
+ 					pv_spec_t *body_pv, pv_spec_t *ctype_pv, pv_spec_t *code_pv);
+ static int w_rest_put(struct sip_msg *msg, str *url, str *body, str *_ctype,
+ 					pv_spec_t *body_pv, pv_spec_t *ctype_pv, pv_spec_t *code_pv);
++static int w_rest_patch(struct sip_msg *msg, str *url, str *body, str *_ctype,
++					pv_spec_t *body_pv, pv_spec_t *ctype_pv, pv_spec_t *code_pv);
+ 
+ static int w_async_rest_get(struct sip_msg *msg, async_ctx *ctx, str *url,
+ 				pv_spec_t *body_pv, pv_spec_t *ctype_pv, pv_spec_t *code_pv);
+@@ -171,6 +173,14 @@
+ 		{CMD_PARAM_VAR|CMD_PARAM_OPT,0,0},
+ 		{CMD_PARAM_VAR|CMD_PARAM_OPT,0,0}, {0,0,0}},
+ 		ALL_ROUTES},
++	{"rest_patch",(cmd_function)w_rest_patch, {
++		{CMD_PARAM_STR,0,0},
++		{CMD_PARAM_STR,0,0},
++		{CMD_PARAM_STR|CMD_PARAM_OPT,0,0},
++		{CMD_PARAM_VAR,0,0},
++		{CMD_PARAM_VAR|CMD_PARAM_OPT,0,0},
++		{CMD_PARAM_VAR|CMD_PARAM_OPT,0,0}, {0,0,0}},
++		ALL_ROUTES},
+ 	{"rest_append_hf",(cmd_function)w_rest_append_hf, {
+ 		{CMD_PARAM_STR,0,0}, {0,0,0}},
+ 		ALL_ROUTES},
+@@ -606,6 +616,35 @@
+ 	                          body_pv, ctype_pv, code_pv);
+ 
+ 	if (lrc == RCL_OK_LOCKED)
++		rcl_release_url(host, rc == RCL_OK);
++
++	pkg_free(url_nt.s);
++	return rc;
++}
++
++static int w_rest_patch(struct sip_msg *msg, str *url, str *body, str *_ctype,
++					pv_spec_t *body_pv, pv_spec_t *ctype_pv, pv_spec_t *code_pv)
++{
++	str ctype = { NULL, 0 };
++	str url_nt;
++	int lrc = RCL_OK, rc;
++	char *host;
++
++	if (pkg_nt_str_dup(&url_nt, url) < 0) {
++		LM_ERR("No more pkg memory\n");
++		return RCL_INTERNAL_ERR;
++	}
++
++	if (no_concurrent_connects && (lrc=rcl_acquire_url(url_nt.s, &host)) < RCL_OK)
++		return lrc;
++
++	if (_ctype)
++		ctype = *_ctype;
++
++	rc = rest_sync_transfer(REST_CLIENT_PATCH, msg, url_nt.s, body, &ctype,
++	                          body_pv, ctype_pv, code_pv);
++
++	if (lrc == RCL_OK_LOCKED)
+ 		rcl_release_url(host, rc == RCL_OK);
+ 
+ 	pkg_free(url_nt.s);
+diff --git a/modules/rest_client/rest_methods.c b/modules/rest_client/rest_methods.c
+--- a/modules/rest_client/rest_methods.c
++++ b/modules/rest_client/rest_methods.c
+@@ -514,6 +514,14 @@
+ 			goto cleanup; \
+ 		} \
+ 	} while (0)
++#define set_patch_opts(handle, ctype, body) \
++	do { \
++		w_curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, "PATCH"); \
++		if (set_upload_opts(handle, ctype, body) != 0) { \
++			LM_ERR("failed to init PATCH to %s\n", url); \
++			goto cleanup; \
++		} \
++	} while (0)
+ 
+ 
+ static inline int rcl_get_url_host(const char *url, char **out_host)
+@@ -732,6 +740,10 @@
+ 		set_put_opts(sync_handle, ctype, body);
+ 		break;
+ 
++	case REST_CLIENT_PATCH:
++		set_patch_opts(sync_handle, ctype, body);
++		break;
++
+ 	default:
+ 		LM_ERR("unsupported rest_client_method: %d, defaulting to GET\n", method);
+ 	}
+@@ -865,6 +877,10 @@
+ 		set_put_opts(handle, req_ctype, req_body);
+ 		break;
+ 
++	case REST_CLIENT_PATCH:
++		set_patch_opts(handle, req_ctype, req_body);
++		break;
++
+ 	default:
+ 		LM_ERR("unsupported method: %d, defaulting to GET\n", method);
+ 	}
+diff --git a/modules/rest_client/rest_methods.h b/modules/rest_client/rest_methods.h
+--- a/modules/rest_client/rest_methods.h
++++ b/modules/rest_client/rest_methods.h
+@@ -56,11 +56,13 @@
+ enum rest_client_method {
+ 	REST_CLIENT_GET,
+ 	REST_CLIENT_PUT,
+-	REST_CLIENT_POST
++	REST_CLIENT_POST,
++	REST_CLIENT_PATCH
+ };
+ #define rest_client_method_str(_m) ( \
+ 	(_m) == REST_CLIENT_GET ? "GET" : \
+-	(_m) == REST_CLIENT_POST ? "POST" : "PUT")
++	(_m) == REST_CLIENT_POST ? "POST" : \
++	(_m) == REST_CLIENT_PATCH ? "PATCH" : "PUT")
+ 
+ /* return codes for rest_client script functions */
+ #define RCL_OK_LOCKED            2

@@ -1,0 +1,193 @@
+diff --git a/modules/proto_ipsec/ipsec_user.c b/modules/proto_ipsec/ipsec_user.c
+index cbd66c4e6e..4234ed035f 100644
+--- a/modules/proto_ipsec/ipsec_user.c
++++ b/modules/proto_ipsec/ipsec_user.c
+@@ -449,7 +449,9 @@ struct ipsec_ctx *ipsec_get_ctx_user_port(struct ipsec_user *user, unsigned shor
+ 	lock_get(&user->lock);
+ 	list_for_each(it, &user->sas) {
+ 		ctx = list_entry(it, struct ipsec_ctx, list);
+-		if (ctx->ue.port_s == port || ctx->ue.port_c)
++		/* 5G-MCPTT: missing comparison on the UE client port (before, every
++		 * context of the user matched, whatever the port) */
++		if (ctx->ue.port_s == port || ctx->ue.port_c == port)
+ 			break;
+ 		ctx = NULL;
+ 	}
+diff --git a/modules/proto_ipsec/proto_ipsec.c b/modules/proto_ipsec/proto_ipsec.c
+index 0364a3e5fd..54594c885c 100644
+--- a/modules/proto_ipsec/proto_ipsec.c
++++ b/modules/proto_ipsec/proto_ipsec.c
+@@ -428,8 +428,18 @@ static int proto_ipsec_send(const struct socket_info* source,
+ 		t = tm_ipsec.t_gett();
+ 		if (t && t != T_UNDEFINED)
+ 			ctx = IPSEC_CTX_TM_GET(t);
+-		if (!ctx)
++		/* 5G-MCPTT: the context saved in the transaction belongs to the transaction;
++		 * below it is released like the one found by IP and port, so it must be
++		 * referenced (otherwise every reply sent to the UE over IPsec, e.g. the 200 OK
++		 * of the protected REGISTER, drops a reference: the context is freed while it
++		 * is still in the user's list and in the usrloc contact, and the processes stay
++		 * blocked on its lock) */
++		if (ctx) {
++			LM_DBG("using IPSec ctx %p of t=%p\n", ctx, t);
++			IPSEC_CTX_REF(ctx);
++		} else {
+ 			ctx = ipsec_get_ctx_ip_port(&ip, port);
++		}
+ 		if (ctx) {
+ 			ipsec_si = ctx->client;
+ 			if (source->proto == PROTO_UDP)
+@@ -1140,7 +1150,7 @@ a P-CSCF for one IMPI at any one time.
+ 		return SCB_RUN_ALL;
+ 	}
+ 	memcpy(is_protected, integrity_protected.s, integrity_protected.len);
+-	if (is_protected) {
++	if (is_secure) { /* 5G-MCPTT: upstream fix 66c6d5b62 (Coverity CID 417635) */
+ 		memcpy(is_protected + integrity_protected.len, "yes", 3);
+ 		integrity_protected.len += 3;
+ 	} else {
+@@ -1157,7 +1167,7 @@ a P-CSCF for one IMPI at any one time.
+ 	return SCB_RUN_ALL;
+ drop_release:
+ 	lock_release(&ctx->lock);
+-	IPSEC_CTX_UNREF(ctx);
++	/* 5G-MCPTT: ipsec_get_ctx_user() takes no reference, it must not be released */
+ drop_user:
+ 	ipsec_release_user(user);
+ drop:
+@@ -1394,6 +1404,13 @@ static void ipsec_usrloc_insert(ucontact_t *contact)
+ 	/* all good mark the SA as OK */
+ 	lock_get(&ctx->lock);
+ 	remove_tmp = (ctx->state == IPSEC_STATE_TMP);
++	/* 5G-MCPTT: the same context is bound to several contacts (the P-CSCF saves one
++	 * contact for each P-Associated-URI) and every deletion/expiry of a contact
++	 * releases a reference (ipsec_usrloc_delete): the contacts after the first one
++	 * must therefore take one, otherwise the context is freed several times
++	 * (negative ref, corrupted lists and an endless loop in the timer) */
++	if (!remove_tmp)
++		IPSEC_CTX_REF_UNSAFE(ctx);
+ 	ctx->state = IPSEC_STATE_OK;
+ 	lock_release(&ctx->lock);
+ 	if (remove_tmp)
+diff --git a/modules/rest_client/rest_cb.c b/modules/rest_client/rest_cb.c
+index fb390ffdec..1bec83a7a8 100644
+--- a/modules/rest_client/rest_cb.c
++++ b/modules/rest_client/rest_cb.c
+@@ -27,6 +27,10 @@
+ #include <string.h>
+ 
+ #include "rest_cb.h"
++#include "../../usr_avp.h"
++
++/* 5G-MCPTT: AVP in which the Location header of the replies is stored (-1 = disabled) */
++extern int rest_location_avp;
+ 
+ /**
+  * write_func - callback; reallocates and extends the @body buffer each time.
+@@ -83,6 +87,27 @@ size_t header_func(char *ptr, size_t size, size_t nmemb, void *userdata)
+ 
+ 	len = left = size * nmemb;
+ 
++	/* 5G-MCPTT: Location header (e.g. URI of the N5 AppSession created by the PCF) */
++	if (rest_location_avp >= 0 && len > 9 && (*ptr == 'L' || *ptr == 'l') &&
++	    strncasecmp(ptr, "Location:", 9) == 0) {
++		struct usr_avp *avp;
++		int_str val;
++
++		val.s.s = ptr + 9;
++		val.s.len = len - 9;
++		while (val.s.len > 0 && (*val.s.s == ' ' || *val.s.s == '\t')) {
++			val.s.s++;
++			val.s.len--;
++		}
++		while (val.s.len > 0 && (val.s.s[val.s.len - 1] == '\r' ||
++		       val.s.s[val.s.len - 1] == '\n' || val.s.s[val.s.len - 1] == ' '))
++			val.s.len--;
++		while ((avp = search_first_avp(0, rest_location_avp, NULL, 0)) != NULL)
++			destroy_avp(avp);
++		if (add_avp(AVP_VAL_STR, rest_location_avp, val) < 0)
++			LM_ERR("could not store the Location header in AVP\n");
++	}
++
+ 	if (len > CONTENT_TYPE_HDR_LEN && *ptr == 'C' &&
+ 	    strncasecmp(ptr, HTTP_HDR_CONTENT_TYPE, CONTENT_TYPE_HDR_LEN) == 0) {
+ 
+diff --git a/modules/rest_client/rest_client.c b/modules/rest_client/rest_client.c
+index 22e4b5eed6..b7949380c1 100644
+--- a/modules/rest_client/rest_client.c
++++ b/modules/rest_client/rest_client.c
+@@ -30,6 +30,8 @@
+ 
+ #include "../../async.h"
+ #include "../../sr_module.h"
++#include "../../usr_avp.h"
++#include <string.h>
+ #include "../../dprint.h"
+ #include "../../mem/mem.h"
+ #include "../../mem/shm_mem.h"
+@@ -38,6 +40,7 @@
+ #include "../../trace_api.h"
+ #include "../tls_mgm/api.h"
+ #include "rest_client.h"
++#include "../../usr_avp.h"
+ #include "rest_methods.h"
+ #include "../../ssl_init_tweaks.h"
+ #include "../../pt.h"
+@@ -192,6 +195,10 @@ static const trans_export_t trans[] = {
+ /*
+  * Exported parameters
+  */
++/* 5G-MCPTT */
++static char *rest_location_avp_name = NULL;
++int rest_location_avp = -1;
++
+ static const param_export_t params[] = {
+ 	{ "connection_timeout",	INT_PARAM, &connection_timeout	},
+ 	{ "connect_poll_interval", INT_PARAM, &connect_poll_interval },
+@@ -205,6 +212,8 @@ static const param_export_t params[] = {
+ 	{ "enable_expect_100",	INT_PARAM, &enable_expect_100	},
+ 	{ "no_concurrent_connects",	INT_PARAM, &no_concurrent_connects	},
+ 	{ "curl_conn_lifetime",	INT_PARAM, &curl_conn_lifetime	},
++	/* 5G-MCPTT: name of the AVP that receives the Location header of the replies */
++	{ "location_avp",		STR_PARAM, &rest_location_avp_name },
+ 	{ 0, 0, 0 }
+ };
+ 
+@@ -237,6 +246,14 @@ struct module_exports exports = {
+ 
+ static int mod_init(void)
+ {
++	if (rest_location_avp_name && *rest_location_avp_name) {
++		str avp_name = {rest_location_avp_name, strlen(rest_location_avp_name)};
++		if (parse_avp_spec(&avp_name, &rest_location_avp) < 0) {
++			LM_ERR("invalid location_avp: %s\n", rest_location_avp_name);
++			return -1;
++		}
++	}
++
+ 	LM_DBG("Initializing...\n");
+ 
+ 	connection_timeout_ms = connection_timeout * 1000L;
+diff --git a/modules/rest_client/rest_methods.c b/modules/rest_client/rest_methods.c
+index 2febdb51a4..849884b315 100644
+--- a/modules/rest_client/rest_methods.c
++++ b/modules/rest_client/rest_methods.c
+@@ -404,8 +404,17 @@ static int init_transfer(CURL *handle, char *url, unsigned long timeout_s)
+ 	CURLcode rc;
+ 
+ 	w_curl_easy_setopt(handle, CURLOPT_URL, url);
+-	if (curl_http_version != CURL_HTTP_VERSION_NONE)
++	if (curl_http_version != CURL_HTTP_VERSION_NONE) {
+ 		w_curl_easy_setopt(handle, CURLOPT_HTTP_VERSION, curl_http_version);
++		/* 5G-MCPTT: with HTTP/2 prior knowledge (N5 towards the PCF) reusing the
++		 * connection after curl_easy_reset() fails in libcurl 7.88 with
++		 * "Error in the HTTP2 framing layer" without sending the request:
++		 * a new connection is opened for every transfer. */
++		if (curl_http_version == CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE) {
++			w_curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, 1L);
++			w_curl_easy_setopt(handle, CURLOPT_FORBID_REUSE, 1L);
++		}
++	}
+ 
+ 	if (tls_dom) {
+ 		w_curl_easy_setopt(handle, CURLOPT_SSLCERT, tls_dom->cert.s);

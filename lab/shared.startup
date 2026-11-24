@@ -36,6 +36,41 @@ done
 EOF
 chmod +x /usr/local/bin/lab_supervise
 
+# lab_nr_ue <count>: the UERANSIM UEs of a device (UE1..UE<count> of the environment, one nr-ue process), started
+# again when nr-ue exits or when not all of them have their ims PDU session (uesimtun interfaces) within
+# UE_ATTACH_TIMEOUT seconds. The gNB starts before the AMF can take its NG Setup and is restarted until it succeeds
+# (gnb-supervisor): a UE that selects the new cell before NAS has selected the PLMN again takes it as acceptable,
+# not suitable, and stays in MM-DEREGISTERED/LIMITED-SERVICE until nr-ue restarts.
+cat > /usr/local/bin/lab_nr_ue << 'EOF'
+#!/bin/bash
+count=${1:?count}
+timeout=${UE_ATTACH_TIMEOUT:-90}
+while true; do
+	/mnt/ueransim/ueransim-ue_init.sh -n "$count" &
+	pid=$!
+	n=0
+	for ((t = 0; t < timeout; t += 2)); do
+		kill -0 "$pid" 2> /dev/null || break
+		n=$(ip -4 -o addr show | grep -c uesimtun)
+		((n >= count)) && break
+		sleep 2
+	done
+	if ((n >= count)) && kill -0 "$pid" 2> /dev/null; then
+		echo "[lab_nr_ue] $(date '+%F %T') $n/$count ims sessions"
+		wait "$pid"
+		echo "[lab_nr_ue] $(date '+%F %T') nr-ue exited, restarting"
+	elif kill -0 "$pid" 2> /dev/null; then
+		echo "[lab_nr_ue] $(date '+%F %T') $n/$count ims sessions after ${timeout}s, restarting nr-ue"
+		kill "$pid" 2> /dev/null
+		wait "$pid" 2> /dev/null
+	else
+		echo "[lab_nr_ue] $(date '+%F %T') nr-ue exited with $n/$count ims sessions, restarting"
+	fi
+	sleep 5
+done
+EOF
+chmod +x /usr/local/bin/lab_nr_ue
+
 cat > /etc/lab-functions.sh << 'EOF'
 # Functions common to the devices of the lab (sourced by the startups)
 set -a

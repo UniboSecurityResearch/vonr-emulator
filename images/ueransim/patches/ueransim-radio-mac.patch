@@ -1,0 +1,3734 @@
+Kathara lab 5G-MCPTT - UERANSIM v3.2.6: QFI on the simulated radio and MAC scheduler in the gNB
+(to be applied after ueransim-pdu-session-modify.patch and ueransim-qos-dscp.patch)
+
+UE:
+ - QoS rules (TS 24.501 clause 9.11.4.13) decoded and applied with all six operations,
+   including "modify and add packet filters", which Open5GS uses when a PCC rule receives new
+   flows (before, the previous filters were lost); src/ue/nas/sm/qos_rules.{hpp,cpp};
+ - classification of every uplink packet with the filters of the rules (precedence, uplink and
+   bidirectional filters, default rule) and QFI carried with the packet over the simulated
+   radio link, in bits 8-13 of the RLS payload field (like the SDAP header).
+gNB:
+ - uplink QFI indicated by the UE if it is a flow of the session, otherwise reflective mapping,
+   otherwise the default flow (also in the window after the release of a flow); the uplink
+   packets still queued in the scheduler when their flow is released leave with the QFI of the
+   default flow (rewritten in the GTP-U header), so the UPF does not drop them;
+ - QoS parameters of the flows (5QI, Priority Level, PDB, GFBR/MFBR, ARP with its pre-emption
+   capability and vulnerability) from the PDU Session Resource Setup/Modify;
+ - admission control of the GBR flows (gbr_admission_kbps): the GFBR a cell may reserve per direction;
+   a new GBR flow that does not fit pre-empts the pre-emptable flows of the cell with a lower ARP
+   priority, if its ARP may trigger pre-emption (TS 23.501 clause 5.7.2.2), otherwise it is not
+   admitted; a flow not admitted is scheduled as best effort and admitted again when there is room
+   (the gNB of the lab does not signal the pre-emption to the core);
+ - emulated MAC scheduler (src/gnb/gtp/radio_sched.{hpp,cpp}): thread with 1 ms slots, capacity
+   per direction, queues per QoS flow, fifo/bands/prio/gbr modes, segmentation of the packets,
+   HARQ with BLER, RTT and residual loss, optional PDB discard. Runtime configuration in
+   /etc/ueransim/radio-sched.conf (scripts/radio-qos.sh), statistics in /tmp/radio-sched.stats.
+   Without the file, or with mode=off, the packet path is the original one;
+ - NR physical layer (phy=nr, src/gnb/gtp/radio_phy.{hpp,cpp}): resource blocks of the numerology and
+   bandwidth (TS 38.101-1), FDD or TDD pattern, channel of each UE (mean SINR, shadowing, Rayleigh
+   fading with Jakes correlation, interference of the other cells in proportion to their load), CQI
+   reported with a delay (TS 38.214 tables 5.2.2.1-2/3), link adaptation with outer loop, MCS and
+   transport block size of TS 38.214 (clauses 5.1.3.1, 5.1.3.2), BLER from the SINR at the
+   transmission and HARQ with chase combining, uplink access with scheduling request, buffer status
+   report and configured grant (TS 38.321) of type 1 or 2 (activated at each talk spurt and aligned to
+   its frames), with or without the SR mask, several cells. The RLS task gives the scheduler the
+   radio IP of each UE (channel configuration ue.<IP>.<key>).
+
+diff --git a/src/gnb/gtp/radio_phy.cpp b/src/gnb/gtp/radio_phy.cpp
+new file mode 100644
+index 0000000..6be10ec
+--- /dev/null
++++ b/src/gnb/gtp/radio_phy.cpp
+@@ -0,0 +1,206 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: NR physical layer model of the emulated cell (see radio_phy.hpp).
++//
++
++#include "radio_phy.hpp"
++
++#include <algorithm>
++#include <cmath>
++
++namespace nr::gnb::phy
++{
++
++static const std::vector<McsEntry> MCS_64QAM = {
++    {2, 120}, {2, 157}, {2, 193}, {2, 251}, {2, 308}, {2, 379}, {2, 449}, {2, 526}, {2, 602}, {2, 679},
++    {4, 340}, {4, 378}, {4, 434}, {4, 490}, {4, 553}, {4, 616}, {4, 658}, {6, 438}, {6, 466}, {6, 517},
++    {6, 567}, {6, 616}, {6, 666}, {6, 719}, {6, 772}, {6, 822}, {6, 873}, {6, 910}, {6, 948},
++};
++
++static const std::vector<McsEntry> MCS_256QAM = {
++    {2, 120}, {2, 193}, {2, 308}, {2, 449}, {2, 602}, {4, 378}, {4, 434}, {4, 490}, {4, 553}, {4, 616},
++    {4, 658}, {6, 466}, {6, 517}, {6, 567}, {6, 616}, {6, 666}, {6, 719}, {6, 772}, {6, 822}, {6, 873},
++    {8, 682.5}, {8, 711}, {8, 754}, {8, 797}, {8, 841}, {8, 885}, {8, 916.5}, {8, 948},
++};
++
++static const std::vector<McsEntry> CQI_64QAM = {
++    {0, 0},   {2, 78},  {2, 120}, {2, 193}, {2, 308}, {2, 449}, {2, 602}, {4, 378},
++    {4, 490}, {4, 616}, {6, 466}, {6, 567}, {6, 666}, {6, 772}, {6, 873}, {6, 948},
++};
++
++static const std::vector<McsEntry> CQI_256QAM = {
++    {0, 0},   {2, 78},  {2, 193}, {2, 449}, {4, 378}, {4, 490}, {4, 616}, {6, 466},
++    {6, 567}, {6, 666}, {6, 772}, {6, 873}, {8, 711}, {8, 797}, {8, 885}, {8, 948},
++};
++
++// TS 38.214 table 5.1.3.2-1: TBS for N_info <= 3824
++static const int TBS_SMALL[] = {
++    24,   32,   40,   48,   56,   64,   72,   80,   88,   96,   104,  112,  120,  128,  136,  144,
++    152,  160,  168,  176,  184,  192,  208,  224,  240,  256,  272,  288,  304,  320,  336,  352,
++    368,  384,  408,  432,  456,  480,  504,  528,  552,  576,  608,  640,  672,  704,  736,  768,
++    808,  848,  888,  928,  984,  1032, 1064, 1128, 1160, 1192, 1224, 1256, 1288, 1320, 1352, 1416,
++    1480, 1544, 1608, 1672, 1736, 1800, 1864, 1928, 2024, 2088, 2152, 2216, 2280, 2408, 2472, 2536,
++    2600, 2664, 2728, 2792, 2856, 2976, 3104, 3240, 3368, 3496, 3624, 3752, 3824,
++};
++
++const std::vector<McsEntry> &McsTable(bool qam256)
++{
++    return qam256 ? MCS_256QAM : MCS_64QAM;
++}
++
++const std::vector<McsEntry> &CqiTable(bool qam256)
++{
++    return qam256 ? CQI_256QAM : CQI_64QAM;
++}
++
++int NumPrb(int scsKhz, int bwMhz)
++{
++    struct Row
++    {
++        int bw, n15, n30, n60;
++    };
++    static const Row rows[] = {
++        {5, 25, 11, 0},     {10, 52, 24, 11},   {15, 79, 38, 18},   {20, 106, 51, 24},  {25, 133, 65, 31},
++        {30, 160, 78, 38},  {35, 188, 92, 44},  {40, 216, 106, 51}, {45, 242, 119, 58}, {50, 270, 133, 65},
++        {60, 0, 162, 79},   {70, 0, 189, 93},   {80, 0, 217, 107},  {90, 0, 245, 121},  {100, 0, 273, 135},
++    };
++    for (const auto &r : rows)
++        if (r.bw == bwMhz)
++            return scsKhz == 15 ? r.n15 : scsKhz == 30 ? r.n30 : scsKhz == 60 ? r.n60 : 0;
++    return 0;
++}
++
++int Tbs(int nPrb, int nRePerPrb, const McsEntry &m, int layers)
++{
++    if (nPrb <= 0 || nRePerPrb <= 0 || m.qm <= 0)
++        return 0;
++    double nRe = static_cast<double>(std::min(156, nRePerPrb)) * nPrb;
++    double r = m.rate / 1024.0;
++    double nInfo = nRe * r * m.qm * std::max(1, layers);
++    if (nInfo <= 3824)
++    {
++        int n = std::max(3, static_cast<int>(std::floor(std::log2(nInfo))) - 6);
++        double step = std::pow(2.0, n);
++        double nInfoQ = std::max(24.0, step * std::floor(nInfo / step));
++        for (int t : TBS_SMALL)
++            if (t >= nInfoQ)
++                return t;
++        return 3824;
++    }
++    int n = static_cast<int>(std::floor(std::log2(nInfo - 24))) - 5;
++    double step = std::pow(2.0, n);
++    double nInfoQ = std::max(3840.0, step * std::round((nInfo - 24) / step));
++    if (r <= 0.25)
++    {
++        double c = std::ceil((nInfoQ + 24) / 3816);
++        return static_cast<int>(8 * c * std::ceil((nInfoQ + 24) / (8 * c)) - 24);
++    }
++    if (nInfoQ > 8424)
++    {
++        double c = std::ceil((nInfoQ + 24) / 8424);
++        return static_cast<int>(8 * c * std::ceil((nInfoQ + 24) / (8 * c)) - 24);
++    }
++    return static_cast<int>(8 * std::ceil((nInfoQ + 24) / 8) - 24);
++}
++
++double Sinr10(double eff)
++{
++    return 10.0 * std::log10(std::pow(2.0, eff / 0.75) - 1.0);
++}
++
++double Bler(double sinrDb, double eff)
++{
++    static const double k = std::log(81.0) / 2.0; // 90% -> 10% in 2 dB
++    double center = Sinr10(eff) - 1.0;
++    return 1.0 / (1.0 + std::exp(k * (sinrDb - center)));
++}
++
++int CqiFor(double sinrDb, bool qam256)
++{
++    const auto &t = CqiTable(qam256);
++    int best = 0;
++    for (int i = 1; i < static_cast<int>(t.size()); i++)
++        if (Sinr10(Efficiency(t[i])) <= sinrDb)
++            best = i;
++    return best;
++}
++
++int McsFor(double sinrDb, bool qam256)
++{
++    const auto &t = McsTable(qam256);
++    int best = 0;
++    for (int i = 0; i < static_cast<int>(t.size()); i++)
++        if (Sinr10(Efficiency(t[i])) <= sinrDb)
++            best = i;
++    return best;
++}
++
++/* ------------------------------------------------------------------ channel */
++
++void Channel::configure(const ChannelConfig &cfg, std::mt19937_64 &rng)
++{
++    m_cfg = cfg;
++    m_cfg.subbands = std::clamp(m_cfg.subbands, 1, 64);
++    std::normal_distribution<double> n01(0.0, 1.0);
++    m_shadowDb = m_cfg.shadowStdDb > 0 ? m_cfg.shadowStdDb * n01(rng) : 0;
++    m_re.assign(static_cast<size_t>(m_cfg.subbands), 1.0);
++    m_im.assign(static_cast<size_t>(m_cfg.subbands), 0.0);
++    if (m_cfg.dopplerHz > 0)
++    {
++        for (size_t i = 0; i < m_re.size(); i++)
++        {
++            m_re[i] = n01(rng) / std::sqrt(2.0);
++            m_im[i] = n01(rng) / std::sqrt(2.0);
++        }
++    }
++    step(0, rng);
++}
++
++void Channel::step(double dtS, std::mt19937_64 &rng)
++{
++    std::normal_distribution<double> n01(0.0, 1.0);
++    if (m_cfg.shadowStdDb > 0 && dtS > 0)
++    {
++        double rho = std::exp(-dtS / std::max(0.001, m_cfg.shadowCorrS));
++        m_shadowDb = rho * m_shadowDb + std::sqrt(1 - rho * rho) * m_cfg.shadowStdDb * n01(rng);
++    }
++    if (m_cfg.dopplerHz > 0)
++    {
++        if (dtS > 0)
++        {
++            // Jakes: correlation J0(2 pi fd dt) between two samples dt apart
++            double rho = std::cyl_bessel_j(0.0, 2.0 * M_PI * m_cfg.dopplerHz * dtS);
++            double w = std::sqrt(std::max(0.0, 1 - rho * rho)) / std::sqrt(2.0);
++            for (size_t i = 0; i < m_re.size(); i++)
++            {
++                m_re[i] = rho * m_re[i] + w * n01(rng);
++                m_im[i] = rho * m_im[i] + w * n01(rng);
++            }
++        }
++        double g = 0;
++        for (size_t i = 0; i < m_re.size(); i++)
++            g += m_re[i] * m_re[i] + m_im[i] * m_im[i];
++        g /= static_cast<double>(m_re.size());
++        m_fadeDb = std::max(-30.0, 10.0 * std::log10(std::max(g, 1e-6)));
++    }
++    else
++        m_fadeDb = 0;
++}
++
++double Channel::sinrDb(int dir, double load) const
++{
++    // SINR = g / (N/S0 + load * I0/S0): g = shadowing and fading of the useful signal, S0/N = mean SNR,
++    // I0/S0 = interference of a fully loaded neighbour cell relative to the mean useful signal
++    double meanSnrDb = m_cfg.sinrDb + (dir == 1 ? m_cfg.ulOffsetDb : 0.0);
++    double den = std::pow(10.0, -meanSnrDb / 10.0);
++    if (load > 0 && m_cfg.icrDb > -99)
++        den += load * std::pow(10.0, m_cfg.icrDb / 10.0);
++    return m_shadowDb + m_fadeDb - 10.0 * std::log10(den);
++}
++
++} // namespace nr::gnb::phy
+diff --git a/src/gnb/gtp/radio_phy.hpp b/src/gnb/gtp/radio_phy.hpp
+new file mode 100644
+index 0000000..03f75b8
+--- /dev/null
++++ b/src/gnb/gtp/radio_phy.hpp
+@@ -0,0 +1,93 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: NR physical layer model of the emulated cell (radio scheduler with phy=nr).
++//
++// Instead of a fixed capacity in kbit/s, each slot of the cell has the resource blocks of its
++// numerology and bandwidth (TS 38.101-1 table 5.3.2-1), in the direction its TDD pattern gives
++// it. A block granted to a UE carries the transport block size of TS 38.214 clause 5.1.3.2 for
++// the MCS that link adaptation chose from the CQI reported by the UE (TS 38.214 tables 5.1.3.1-1/2
++// and 5.2.2.1-2/3), and its loss depends on the SINR of the UE at the moment of the transmission:
++// mean SINR, log-normal shadowing, Rayleigh fading with Jakes correlation and the interference
++// of the other cells of the gNB, in proportion to their load.
++//
++
++#pragma once
++
++#include <cstdint>
++#include <random>
++#include <string>
++#include <vector>
++
++namespace nr::gnb::phy
++{
++
++struct McsEntry
++{
++    int qm;      // modulation order
++    double rate; // target code rate x 1024
++};
++
++// TS 38.214 table 5.1.3.1-1 (up to 64QAM) or 5.1.3.1-2 (up to 256QAM)
++const std::vector<McsEntry> &McsTable(bool qam256);
++// TS 38.214 table 5.2.2.1-2 or 5.2.2.1-3, indexes 1..15 (index 0: out of range)
++const std::vector<McsEntry> &CqiTable(bool qam256);
++// N_RB of TS 38.101-1 table 5.3.2-1 (FR1); 0 if the bandwidth does not exist for the SCS
++int NumPrb(int scsKhz, int bwMhz);
++// transport block size in bits (TS 38.214 clause 5.1.3.2) for nPrb blocks with nRePerPrb resource
++// elements each (at most 156 are counted), modulation and code rate of m, with `layers` layers
++int Tbs(int nPrb, int nRePerPrb, const McsEntry &m, int layers);
++
++// spectral efficiency of an MCS or CQI entry (bit per resource element and layer)
++inline double Efficiency(const McsEntry &m)
++{
++    return m.qm * m.rate / 1024.0;
++}
++// SINR (dB) at which a block with efficiency eff has a BLER of 10%: truncated Shannon bound
++// with an implementation efficiency of 0.75 (CQI 1 at -8 dB, CQI 15 at +22 dB)
++double Sinr10(double eff);
++// BLER of a block with efficiency eff at sinrDb: logistic curve, 10% at Sinr10, 90% 2 dB lower
++double Bler(double sinrDb, double eff);
++// CQI the UE reports at sinrDb: the highest with BLER <= 10% (0 when even CQI 1 fails)
++int CqiFor(double sinrDb, bool qam256);
++// highest MCS whose BLER at sinrDb is <= 10% (MCS 0 at worst)
++int McsFor(double sinrDb, bool qam256);
++
++// Channel of a UE towards the gNB
++struct ChannelConfig
++{
++    double sinrDb = 20;     // mean SINR of the downlink without interference
++    double ulOffsetDb = -3; // uplink SINR relative to the downlink one (power of the UE)
++    double shadowStdDb = 0; // standard deviation of the log-normal shadowing
++    double shadowCorrS = 5; // correlation time of the shadowing
++    double dopplerHz = 0;   // maximum Doppler shift of the Rayleigh fading (0: no fast fading)
++    int subbands = 4;       // independent sub-bands averaged by the wideband channel
++    double icrDb = -100;    // interference/carrier ratio when a neighbour cell is fully loaded
++    int cell = 0;           // serving cell
++};
++
++class Channel
++{
++  public:
++    void configure(const ChannelConfig &cfg, std::mt19937_64 &rng);
++    // advances the shadowing and the fading by dtS seconds
++    void step(double dtS, std::mt19937_64 &rng);
++    // instantaneous SINR in dB for dir (0 downlink, 1 uplink) with the neighbour cells at `load` (0..1)
++    [[nodiscard]] double sinrDb(int dir, double load) const;
++    [[nodiscard]] const ChannelConfig &config() const
++    {
++        return m_cfg;
++    }
++
++  private:
++    ChannelConfig m_cfg{};
++    double m_shadowDb = 0;
++    std::vector<double> m_re, m_im; // fading coefficient of each sub-band, E|h|^2 = 1
++    double m_fadeDb = 0;
++};
++
++} // namespace nr::gnb::phy
+diff --git a/src/gnb/gtp/radio_sched.cpp b/src/gnb/gtp/radio_sched.cpp
+new file mode 100644
+index 0000000..af8c159
+--- /dev/null
++++ b/src/gnb/gtp/radio_sched.cpp
+@@ -0,0 +1,1830 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: emulated MAC scheduler of the simulated cell (see radio_sched.hpp).
++//
++
++#include "radio_sched.hpp"
++
++#include <algorithm>
++#include <cerrno>
++#include <cstdarg>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <fstream>
++#include <sstream>
++
++#include <arpa/inet.h>
++#include <sys/prctl.h>
++#include <sys/stat.h>
++
++#include <lib/asn/utils.hpp>
++
++#include <asn/ngap/ASN_NGAP_AllocationAndRetentionPriority.h>
++#include <asn/ngap/ASN_NGAP_Dynamic5QIDescriptor.h>
++#include <asn/ngap/ASN_NGAP_GBR-QosInformation.h>
++#include <asn/ngap/ASN_NGAP_NonDynamic5QIDescriptor.h>
++#include <asn/ngap/ASN_NGAP_QosCharacteristics.h>
++#include <asn/ngap/ASN_NGAP_QosFlowLevelQosParameters.h>
++
++namespace nr::gnb
++{
++
++static constexpr const char *DEFAULT_CONF_PATH = "/etc/ueransim/radio-sched.conf";
++static constexpr uint32_t RR_QUANTUM = 1500; // bytes per turn among flows with the same priority
++static constexpr double MAX_BURST_BYTES = 1600;
++
++// radio IP of each UE, written by the RLS task of the gNB (RegisterUe), read by the scheduler thread
++static std::mutex g_ueIpMutex;
++static std::map<int, std::string> g_ueIp;
++
++void RadioScheduler::RegisterUe(int ueId, const std::string &ip)
++{
++    std::lock_guard<std::mutex> lock(g_ueIpMutex);
++    g_ueIp[ueId] = ip;
++}
++
++static std::string UeIpOf(int ueId)
++{
++    std::lock_guard<std::mutex> lock(g_ueIpMutex);
++    auto it = g_ueIp.find(ueId);
++    return it == g_ueIp.end() ? "" : it->second;
++}
++
++static int64_t NowNs()
++{
++    timespec ts{};
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++}
++
++static uint64_t MakeFlowKey(int ueId, int psi, int qfi)
++{
++    return (static_cast<uint64_t>(static_cast<uint32_t>(ueId)) << 16) | (static_cast<uint64_t>(psi & 0xFF) << 8) |
++           static_cast<uint64_t>(qfi & 0xFF);
++}
++
++/* TS 23.501 table 5.7.4-1 (Rel-17): resource type, Priority Level, Packet Delay Budget */
++FiveQiCharacteristics StandardFiveQi(int fiveQi)
++{
++    switch (fiveQi)
++    {
++    // GBR
++    case 1: return {1, 20, 100};
++    case 2: return {1, 40, 150};
++    case 3: return {1, 30, 50};
++    case 4: return {1, 50, 300};
++    case 65: return {1, 7, 75};
++    case 66: return {1, 20, 100};
++    case 67: return {1, 15, 100};
++    case 71: return {1, 56, 150};
++    case 72: return {1, 56, 300};
++    case 73: return {1, 56, 300};
++    case 74: return {1, 56, 500};
++    case 75: return {1, 25, 50};
++    case 76: return {1, 56, 500};
++    // non-GBR
++    case 5: return {0, 10, 100};
++    case 6: return {0, 60, 300};
++    case 7: return {0, 70, 100};
++    case 8: return {0, 80, 300};
++    case 9: return {0, 90, 300};
++    case 10: return {0, 90, 1100};
++    case 69: return {0, 5, 60};
++    case 70: return {0, 55, 200};
++    case 79: return {0, 65, 50};
++    case 80: return {0, 68, 10};
++    // delay-critical GBR
++    case 82: return {2, 19, 10};
++    case 83: return {2, 22, 10};
++    case 84: return {2, 24, 30};
++    case 85: return {2, 21, 5};
++    case 86: return {2, 18, 5};
++    case 87: return {2, 25, 5};
++    case 88: return {2, 25, 10};
++    case 89: return {2, 25, 15};
++    case 90: return {2, 25, 20};
++    default: return {0, 90, 300};
++    }
++}
++
++// Band of the "bands" mode, like the tc queues of the previous version (radio-qos.sh --tc):
++// 0 voice (EF), 1 signalling and video (CS5, AF41), 2 best effort
++static int BandOf5qi(int fiveQi)
++{
++    switch (fiveQi)
++    {
++    case 1:
++    case 65:
++    case 66:
++    case 67:
++        return 0;
++    case 2:
++    case 3:
++    case 4:
++    case 5:
++    case 69:
++    case 70:
++    case 71:
++    case 72:
++    case 73:
++    case 74:
++    case 75:
++    case 76:
++        return 1;
++    default:
++        return 2;
++    }
++}
++
++FlowQosParams ExtractFlowQos(const ASN_NGAP_QosFlowLevelQosParameters *p)
++{
++    FlowQosParams q{};
++    if (p == nullptr)
++        return q;
++    auto &ch = p->qosCharacteristics;
++    if (ch.present == ASN_NGAP_QosCharacteristics_PR_nonDynamic5QI && ch.choice.nonDynamic5QI)
++    {
++        q.fiveQi = static_cast<int>(ch.choice.nonDynamic5QI->fiveQI);
++        if (ch.choice.nonDynamic5QI->priorityLevelQos)
++            q.priorityLevel = static_cast<int>(*ch.choice.nonDynamic5QI->priorityLevelQos);
++    }
++    else if (ch.present == ASN_NGAP_QosCharacteristics_PR_dynamic5QI && ch.choice.dynamic5QI)
++    {
++        auto *d = ch.choice.dynamic5QI;
++        q.fiveQi = d->fiveQI ? static_cast<int>(*d->fiveQI) : 0;
++        q.priorityLevel = static_cast<int>(d->priorityLevelQos);
++        q.pdbMs = static_cast<int>(d->packetDelayBudget / 2); // units of 0.5 ms
++        q.resourceType = p->gBR_QosInformation ? 1 : 0;
++        if (d->delayCritical && *d->delayCritical == 0) // delay-critical
++            q.resourceType = 2;
++    }
++    q.arpLevel = static_cast<int>(p->allocationAndRetentionPriority.priorityLevelARP);
++    q.arpPci = p->allocationAndRetentionPriority.pre_emptionCapability ==
++               ASN_NGAP_Pre_emptionCapability_may_trigger_pre_emption;
++    q.arpPvi = p->allocationAndRetentionPriority.pre_emptionVulnerability ==
++               ASN_NGAP_Pre_emptionVulnerability_pre_emptable;
++    if (p->gBR_QosInformation)
++    {
++        q.mfbrDl = asn::GetUnsigned64(p->gBR_QosInformation->maximumFlowBitRateDL);
++        q.mfbrUl = asn::GetUnsigned64(p->gBR_QosInformation->maximumFlowBitRateUL);
++        q.gfbrDl = asn::GetUnsigned64(p->gBR_QosInformation->guaranteedFlowBitRateDL);
++        q.gfbrUl = asn::GetUnsigned64(p->gBR_QosInformation->guaranteedFlowBitRateUL);
++    }
++    return q;
++}
++
++static const char *ModeName(SchedMode m)
++{
++    switch (m)
++    {
++    case SchedMode::OFF: return "off";
++    case SchedMode::FIFO: return "fifo";
++    case SchedMode::BANDS: return "bands";
++    case SchedMode::PRIO: return "prio";
++    case SchedMode::GBR: return "gbr";
++    }
++    return "?";
++}
++
++static const char *ResName(int res)
++{
++    return res == 2 ? "DCGBR" : res == 1 ? "GBR" : "NGBR";
++}
++
++void RadioScheduler::Stats::add(const Stats &o)
++{
++    enqPkts += o.enqPkts;
++    enqBytes += o.enqBytes;
++    txPkts += o.txPkts;
++    txBytes += o.txBytes;
++    dropQfull += o.dropQfull;
++    dropPdb += o.dropPdb;
++    dropRemoved += o.dropRemoved;
++    lostPkts += o.lostPkts;
++    harqTx += o.harqTx;
++    harqRetx += o.harqRetx;
++    harqFail += o.harqFail;
++    delaySumMs += o.delaySumMs;
++    delayMaxMs = std::max(delayMaxMs, o.delayMaxMs);
++}
++
++RadioScheduler::RadioScheduler(Logger *logger, DlSink dlSink, UlSink ulSink)
++    : m_logger(logger), m_dlSink(std::move(dlSink)), m_ulSink(std::move(ulSink)),
++      m_rng(static_cast<uint64_t>(NowNs()))
++{
++    const char *env = std::getenv("UERANSIM_RADIO_SCHED_CONF");
++    m_confPath = (env && *env) ? env : DEFAULT_CONF_PATH;
++}
++
++RadioScheduler::~RadioScheduler()
++{
++    stop();
++}
++
++void RadioScheduler::start()
++{
++    if (m_thread.joinable())
++        return;
++    m_stop = false;
++    m_thread = std::thread(&RadioScheduler::run, this);
++}
++
++void RadioScheduler::stop()
++{
++    m_stop = true;
++    if (m_thread.joinable())
++        m_thread.join();
++}
++
++void RadioScheduler::post(Cmd &&cmd)
++{
++    std::lock_guard<std::mutex> lock(m_inboxMutex);
++    m_inbox.push_back(std::move(cmd));
++}
++
++void RadioScheduler::enqueueDl(int ueId, int psi, int qfi, int tos, OctetString &&ipPacket)
++{
++    Cmd c(Cmd::ENQUEUE);
++    c.dir = DL;
++    c.ueId = ueId;
++    c.psi = psi;
++    c.qfi = qfi;
++    c.tos = tos;
++    c.radioBytes = static_cast<size_t>(ipPacket.length());
++    c.data = std::move(ipPacket);
++    c.tNs = NowNs();
++    post(std::move(c));
++}
++
++void RadioScheduler::enqueueUl(int ueId, int psi, int qfi, int tos, const InetAddress &to, OctetString &&gtpPdu,
++                               size_t ipLength)
++{
++    Cmd c(Cmd::ENQUEUE);
++    c.dir = UL;
++    c.ueId = ueId;
++    c.psi = psi;
++    c.qfi = qfi;
++    c.tos = tos;
++    c.to = to;
++    c.radioBytes = ipLength;
++    c.data = std::move(gtpPdu);
++    c.tNs = NowNs();
++    post(std::move(c));
++}
++
++void RadioScheduler::flowUpdate(int ueId, int psi, int qfi, const FlowQosParams &qos)
++{
++    Cmd c(Cmd::FLOW_UPDATE);
++    c.ueId = ueId;
++    c.psi = psi;
++    c.qfi = qfi;
++    c.qos = qos;
++    post(std::move(c));
++}
++
++void RadioScheduler::flowRemove(int ueId, int psi, int qfi, int defaultQfi)
++{
++    Cmd c(Cmd::FLOW_REMOVE);
++    c.ueId = ueId;
++    c.psi = psi;
++    c.qfi = qfi;
++    c.tos = defaultQfi;
++    post(std::move(c));
++}
++
++void RadioScheduler::sessionRemove(int ueId, int psi)
++{
++    Cmd c(Cmd::SESSION_REMOVE);
++    c.ueId = ueId;
++    c.psi = psi;
++    post(std::move(c));
++}
++
++void RadioScheduler::ueRemove(int ueId)
++{
++    Cmd c(Cmd::UE_REMOVE);
++    c.ueId = ueId;
++    post(std::move(c));
++}
++
++/* ------------------------------------------------------------------ configuration */
++
++static std::string Trim(const std::string &s)
++{
++    size_t a = s.find_first_not_of(" \t\r\n");
++    if (a == std::string::npos)
++        return "";
++    size_t b = s.find_last_not_of(" \t\r\n");
++    return s.substr(a, b - a + 1);
++}
++
++bool RadioScheduler::reloadConfig(bool force)
++{
++    struct stat sb{};
++    bool exists = ::stat(m_confPath.c_str(), &sb) == 0;
++    int64_t mtime = exists ? static_cast<int64_t>(sb.st_mtim.tv_sec) * 1000000000LL + sb.st_mtim.tv_nsec : -2;
++    if (!force && mtime == m_confMtimeNs)
++        return false;
++    m_confMtimeNs = mtime;
++
++    std::string text;
++    if (exists)
++    {
++        std::ifstream in(m_confPath);
++        std::stringstream ss;
++        ss << in.rdbuf();
++        text = ss.str();
++    }
++    if (!force && text == m_confText)
++        return false;
++    m_confText = text;
++
++    SchedConfig cfg{};
++    std::map<std::string, std::vector<std::pair<std::string, double>>> ueKeys; // ue.<ident>.<key>
++    std::istringstream lines(text);
++    std::string line;
++    while (std::getline(lines, line))
++    {
++        auto hash = line.find('#');
++        if (hash != std::string::npos)
++            line.resize(hash);
++        auto eq = line.find('=');
++        if (eq == std::string::npos)
++            continue;
++        std::string key = Trim(line.substr(0, eq)), val = Trim(line.substr(eq + 1));
++        if (key.empty())
++            continue;
++        double num = std::atof(val.c_str());
++        if (key == "mode")
++        {
++            if (val == "off")
++                cfg.mode = SchedMode::OFF;
++            else if (val == "fifo")
++                cfg.mode = SchedMode::FIFO;
++            else if (val == "bands")
++                cfg.mode = SchedMode::BANDS;
++            else if (val == "prio")
++                cfg.mode = SchedMode::PRIO;
++            else if (val == "gbr")
++                cfg.mode = SchedMode::GBR;
++            else
++                m_logger->warn("radio scheduler: unknown mode '%s', using off", val.c_str());
++        }
++        else if (key == "slot_us")
++            cfg.slotUs = std::clamp(static_cast<int>(num), 125, 10000);
++        else if (key == "dl_kbps")
++            cfg.rateKbps[DL] = std::max(8.0, num);
++        else if (key == "ul_kbps")
++            cfg.rateKbps[UL] = std::max(8.0, num);
++        else if (key == "queue_pkts")
++            cfg.queuePkts = std::clamp(static_cast<int>(num), 1, 100000);
++        else if (key == "pdb_discard")
++            cfg.pdbDiscard = num != 0;
++        else if (key == "bler")
++            cfg.bler = std::clamp(num, 0.0, 1.0);
++        else if (key == "bler_retx")
++            cfg.blerRetx = std::clamp(num, 0.0, 1.0);
++        else if (key == "harq_rtt")
++            cfg.harqRttSlots = std::clamp(static_cast<int>(num), 1, 1000);
++        else if (key == "harq_max")
++            cfg.harqMaxRetx = std::clamp(static_cast<int>(num), 0, 32);
++        else if (key == "in_order")
++            cfg.inOrder = num != 0;
++        else if (key == "l2_overhead")
++            cfg.l2Overhead = std::clamp(static_cast<int>(num), 0, 200);
++        else if (key == "gbr_cap_kbps")
++            cfg.gbrCapKbps = std::max(0.0, num);
++        else if (key == "gbr_admission_kbps")
++            cfg.gbrAdmitKbps = std::max(0.0, num);
++        else if (key == "ul_qfi")
++            cfg.ulQfiFromUe = val != "reflective";
++        else if (key == "stats_file")
++            cfg.statsFile = val;
++        else if (key == "stats_ms")
++            cfg.statsMs = std::clamp(static_cast<int>(num), 100, 60000);
++        // phy=nr: NR physical layer
++        else if (key == "phy")
++            cfg.phyNr = val == "nr";
++        else if (key == "scs_khz")
++            cfg.scsKhz = static_cast<int>(num);
++        else if (key == "bw_mhz")
++            cfg.bwMhz = static_cast<int>(num);
++        else if (key == "duplex")
++            cfg.tdd = val != "fdd";
++        else if (key == "tdd_pattern")
++        {
++            std::string pat;
++            for (char ch : val)
++                if (ch == 'D' || ch == 'S' || ch == 'U')
++                    pat += ch;
++            if (!pat.empty())
++                cfg.tddPattern = pat;
++        }
++        else if (key == "special_dl_symbols")
++            cfg.specialDlSymbols = std::clamp(static_cast<int>(num), 0, 14);
++        else if (key == "pdcch_symbols")
++            cfg.pdcchSymbols = std::clamp(static_cast<int>(num), 0, 3);
++        else if (key == "dmrs_re")
++            cfg.dmrsRe = std::clamp(static_cast<int>(num), 0, 48);
++        else if (key == "mcs_table")
++            cfg.qam256 = val == "256qam";
++        else if (key == "layers_dl")
++            cfg.layers[DL] = std::clamp(static_cast<int>(num), 1, 4);
++        else if (key == "layers_ul")
++            cfg.layers[UL] = std::clamp(static_cast<int>(num), 1, 4);
++        else if (key == "la")
++            cfg.la = val == "fixed" ? 0 : val == "cqi" ? 1 : 2;
++        else if (key == "mcs_dl")
++            cfg.mcsFixed[DL] = std::clamp(static_cast<int>(num), 0, 28);
++        else if (key == "mcs_ul")
++            cfg.mcsFixed[UL] = std::clamp(static_cast<int>(num), 0, 28);
++        else if (key == "bler_target")
++            cfg.blerTarget = std::clamp(num, 0.001, 0.5);
++        else if (key == "olla_step_db")
++            cfg.ollaStepDb = std::clamp(num, 0.01, 5.0);
++        else if (key == "cqi_period")
++            cfg.cqiPeriodSlots = std::clamp(static_cast<int>(num), 1, 10000);
++        else if (key == "cqi_delay")
++            cfg.cqiDelaySlots = std::clamp(static_cast<int>(num), 0, 1000);
++        else if (key == "sr_period")
++            cfg.srPeriodSlots = std::clamp(static_cast<int>(num), 1, 10000);
++        else if (key == "k2")
++            cfg.k2Slots = std::clamp(static_cast<int>(num), 0, 32);
++        else if (key == "cg_period")
++            cfg.cgPeriodSlots = std::clamp(static_cast<int>(num), 0, 10000);
++        else if (key == "cg_type")
++            cfg.cgType = static_cast<int>(num) == 2 ? 2 : 1;
++        else if (key == "cg_sr_mask")
++            cfg.cgSrMask = num != 0;
++        else if (key == "cg_5qi")
++        {
++            cfg.cg5qi.clear();
++            std::stringstream ss(val);
++            std::string item;
++            while (std::getline(ss, item, ','))
++                if (!Trim(item).empty())
++                    cfg.cg5qi.push_back(std::atoi(Trim(item).c_str()));
++        }
++        else if (key == "cells")
++            cfg.cells = std::clamp(static_cast<int>(num), 1, 8);
++        else if (key.rfind("ue.", 0) == 0 && key.rfind('.') > 3)
++        {
++            auto dot = key.rfind('.');
++            ueKeys[key.substr(3, dot - 3)].emplace_back(key.substr(dot + 1), num);
++        }
++        else
++            m_logger->warn("radio scheduler: unknown key '%s'", key.c_str());
++    }
++    // channels: ue.default.<key> for all the UEs, then ue.<radio IP>.<key> for one of them
++    auto applyUe = [this](phy::ChannelConfig &c, const std::vector<std::pair<std::string, double>> &kv) {
++        for (auto &[k, v] : kv)
++        {
++            if (k == "sinr_db")
++                c.sinrDb = v;
++            else if (k == "ul_offset_db")
++                c.ulOffsetDb = v;
++            else if (k == "shadow_db")
++                c.shadowStdDb = std::max(0.0, v);
++            else if (k == "shadow_corr_s")
++                c.shadowCorrS = std::max(0.001, v);
++            else if (k == "doppler_hz")
++                c.dopplerHz = std::max(0.0, v);
++            else if (k == "subbands")
++                c.subbands = std::clamp(static_cast<int>(v), 1, 64);
++            else if (k == "icr_db")
++                c.icrDb = v;
++            else if (k == "cell")
++                c.cell = std::max(0, static_cast<int>(v));
++            else
++                m_logger->warn("radio scheduler: unknown UE channel key '%s'", k.c_str());
++        }
++    };
++    if (ueKeys.count("default"))
++        applyUe(cfg.ueDefault, ueKeys["default"]);
++    for (auto &[ident, kv] : ueKeys)
++    {
++        if (ident == "default")
++            continue;
++        phy::ChannelConfig c = cfg.ueDefault;
++        applyUe(c, kv);
++        cfg.ueChannel[ident] = c;
++    }
++    if (cfg.phyNr)
++    {
++        int mu = cfg.scsKhz == 15 ? 0 : cfg.scsKhz == 60 ? 2 : 1;
++        cfg.scsKhz = 15 << mu;
++        cfg.slotUs = 1000 >> mu;
++        if (phy::NumPrb(cfg.scsKhz, cfg.bwMhz) == 0)
++        {
++            m_logger->warn("radio scheduler: %d MHz does not exist with SCS %d kHz, using 20 MHz", cfg.bwMhz,
++                           cfg.scsKhz);
++            cfg.bwMhz = 20;
++        }
++    }
++
++    bool wasActive = m_cfg.mode != SchedMode::OFF;
++    m_cfg = cfg;
++    m_nPrb = m_cfg.phyNr ? phy::NumPrb(m_cfg.scsKhz, m_cfg.bwMhz) : 0;
++    m_cells.assign(static_cast<size_t>(m_cfg.cells), CellState{});
++    for (auto &pl : m_prbLeft)
++        pl.assign(static_cast<size_t>(m_cfg.cells), 0);
++    for (auto &t : m_slotsByType)
++        t = 0;
++    for (auto &[id, u] : m_ues)
++    {
++        size_t queued = u.ulQueued;
++        u = UeState{};
++        u.ulQueued = queued; // the channel is configured again at the next slot, the buffer stays
++    }
++    rebuildAdmission();
++    for (int d = 0; d < 2; d++)
++    {
++        m_capBytes[d] = m_cfg.rateKbps[d] * 1000.0 / 8.0 * m_cfg.slotUs / 1e6;
++        m_usedBytes[d] = 0;
++        m_frac[d] = 0;
++        m_retired[d].clear();
++        for (auto &fl : m_flows[d])
++        {
++            fl.second->st = {};
++            applyParams(*fl.second);
++        }
++    }
++    m_slotsSinceLoad = 0; // m_slot stays monotonic: the HARQ deadlines are based on it
++    m_overruns = 0;
++    m_loadedNs = NowNs();
++    ulQfiUe = 0;
++    ulQfiReflective = 0;
++    ulQfiDefault = 0;
++    ulQfiMismatch = 0;
++    ulQfiRemapped = 0;
++
++    m_ulQfiFromUe = m_cfg.ulQfiFromUe;
++    if (wasActive && m_cfg.mode == SchedMode::OFF)
++        flushAll(true);
++    m_active = m_cfg.mode != SchedMode::OFF;
++
++    if (m_cfg.phyNr)
++        m_logger->info("radio scheduler: mode=%s phy=nr scs=%dkHz bw=%dMHz prb=%d slot=%dus %s %s mcs_table=%s "
++                       "la=%s cells=%d queue=%d harq_rtt=%d harq_max=%d pdb_discard=%d (%s)",
++                       ModeName(m_cfg.mode), m_cfg.scsKhz, m_cfg.bwMhz, m_nPrb, m_cfg.slotUs,
++                       m_cfg.tdd ? "tdd" : "fdd", m_cfg.tdd ? m_cfg.tddPattern.c_str() : "", m_cfg.qam256 ? "256qam" : "64qam",
++                       m_cfg.la == 0 ? "fixed" : m_cfg.la == 1 ? "cqi" : "olla", m_cfg.cells, m_cfg.queuePkts,
++                       m_cfg.harqRttSlots, m_cfg.harqMaxRetx, m_cfg.pdbDiscard ? 1 : 0,
++                       exists ? m_confPath.c_str() : "no config file");
++    else
++        m_logger->info("radio scheduler: mode=%s slot=%dus dl=%.0fkbps ul=%.0fkbps queue=%d bler=%.4f harq_rtt=%d "
++                       "harq_max=%d pdb_discard=%d ul_qfi=%s (%s)",
++                       ModeName(m_cfg.mode), m_cfg.slotUs, m_cfg.rateKbps[DL], m_cfg.rateKbps[UL], m_cfg.queuePkts,
++                       m_cfg.bler, m_cfg.harqRttSlots, m_cfg.harqMaxRetx, m_cfg.pdbDiscard ? 1 : 0,
++                       m_cfg.ulQfiFromUe ? "ue" : "reflective", exists ? m_confPath.c_str() : "no config file");
++    return true;
++}
++
++void RadioScheduler::applyParams(Flow &f)
++{
++    FlowQosParams q{};
++    auto it = m_params.find(f.key);
++    if (it != m_params.end())
++        q = it->second;
++    int fiveQi = q.fiveQi > 0 ? q.fiveQi : 9;
++    auto ch = StandardFiveQi(fiveQi);
++    f.fiveQi = fiveQi;
++    f.prio = q.priorityLevel > 0 ? q.priorityLevel : ch.priorityLevel;
++    f.pdbMs = q.pdbMs > 0 ? q.pdbMs : ch.pdbMs;
++    f.resType = q.resourceType >= 0 ? q.resourceType : ch.resourceType;
++    f.band = BandOf5qi(fiveQi);
++    uint64_t gfbr = f.dir == DL ? q.gfbrDl : q.gfbrUl;
++    uint64_t mfbr = f.dir == DL ? q.mfbrDl : q.mfbrUl;
++    if (f.resType == 0)
++        gfbr = 0;
++    f.gfbrBps = gfbr;
++    f.mfbrBps = mfbr;
++    double g = static_cast<double>(gfbr);
++    if (m_cfg.gbrCapKbps > 0)
++        g = std::min(g, m_cfg.gbrCapKbps * 1000.0);
++    double slotS = m_cfg.slotUs / 1e6;
++    f.gbrRate = g / 8.0 * slotS;
++    f.mbrRate = static_cast<double>(mfbr) / 8.0 * slotS;
++    // GBR flow not admitted by the admission control: no guarantee, priority and band of best effort
++    auto ait = m_adm.find(f.key);
++    f.degraded = m_cfg.gbrAdmitKbps > 0 && ait != m_adm.end() && !ait->second.admitted;
++    if (f.degraded)
++    {
++        f.gbrRate = 0;
++        f.prio = StandardFiveQi(9).priorityLevel;
++        f.band = BandOf5qi(9);
++    }
++}
++
++/* ------------------------------------------------------------------ admission control of the GBR flows */
++
++// gbr_admission_kbps > 0: the GBR flows of a cell may reserve at most that GFBR per direction. A new GBR flow that
++// does not fit pre-empts, if its ARP may trigger pre-emption, the pre-emptable GBR flows of the cell with a lower ARP
++// priority (a higher ARP level), the lowest priority first (TS 23.501 clause 5.7.2.2); otherwise it is not admitted.
++// A flow not admitted is not released, since the gNB of the lab signals nothing to the core for it: it loses the
++// guarantee and the priority of its 5QI, is scheduled as best effort and is admitted again when there is room.
++
++bool RadioScheduler::isGbr(const FlowQosParams &q)
++{
++    int fiveQi = q.fiveQi > 0 ? q.fiveQi : 9;
++    int res = q.resourceType >= 0 ? q.resourceType : StandardFiveQi(fiveQi).resourceType;
++    return res != 0 && (q.gfbrDl > 0 || q.gfbrUl > 0);
++}
++
++int RadioScheduler::cellOfUe(int ueId)
++{
++    return m_cfg.phyNr ? ue(ueId).channel.config().cell : 0;
++}
++
++void RadioScheduler::reapply(uint64_t key)
++{
++    for (auto &flows : m_flows)
++    {
++        auto it = flows.find(key);
++        if (it != flows.end())
++            applyParams(*it->second);
++    }
++}
++
++// true if the flow is admitted; with allowPreemption it may pre-empt flows with a lower ARP priority
++bool RadioScheduler::admit(uint64_t key, bool allowPreemption)
++{
++    auto pit = m_params.find(key);
++    if (pit == m_params.end())
++        return false;
++    const FlowQosParams &q = pit->second;
++    if (m_cfg.gbrAdmitKbps <= 0 || !isGbr(q))
++    {
++        m_adm.erase(key); // no admission control for it
++        return true;
++    }
++    int ueId = static_cast<int>(key >> 16), qfi = static_cast<int>(key & 0xFF), cell = cellOfUe(ueId);
++    double budget = m_cfg.gbrAdmitKbps * 1000.0;
++    double used[2]{};
++    std::vector<std::pair<uint64_t, const FlowQosParams *>> victims;
++    for (auto &[k, a] : m_adm)
++    {
++        auto it = m_params.find(k);
++        if (k == key || !a.admitted || it == m_params.end() || !isGbr(it->second) ||
++            cellOfUe(static_cast<int>(k >> 16)) != cell)
++            continue;
++        used[DL] += static_cast<double>(it->second.gfbrDl);
++        used[UL] += static_cast<double>(it->second.gfbrUl);
++        if (allowPreemption && q.arpPci && it->second.arpPvi && it->second.arpLevel > q.arpLevel)
++            victims.emplace_back(k, &it->second);
++    }
++    double need[2] = {static_cast<double>(q.gfbrDl), static_cast<double>(q.gfbrUl)};
++    auto fits = [&] { return used[DL] + need[DL] <= budget && used[UL] + need[UL] <= budget; };
++    // the lowest priority first (highest ARP level), then the largest
++    std::sort(victims.begin(), victims.end(), [](const auto &x, const auto &y) {
++        if (x.second->arpLevel != y.second->arpLevel)
++            return x.second->arpLevel > y.second->arpLevel;
++        return x.second->gfbrDl + x.second->gfbrUl > y.second->gfbrDl + y.second->gfbrUl;
++    });
++    std::vector<uint64_t> chosen;
++    for (auto &[k, v] : victims)
++    {
++        if (fits())
++            break;
++        chosen.push_back(k);
++        used[DL] -= static_cast<double>(v->gfbrDl);
++        used[UL] -= static_cast<double>(v->gfbrUl);
++    }
++    if (!fits())
++    {
++        auto &a = m_adm[key];
++        a.admitted = false;
++        return false;
++    }
++    for (uint64_t k : chosen)
++    {
++        m_adm[k] = {false, true};
++        m_admPreempted++;
++        m_logger->info("radio scheduler: UE[%d] QFI[%d] ARP[%d] pre-empted by UE[%d] QFI[%d] 5QI[%d] ARP[%d] in cell %d",
++                       static_cast<int>(k >> 16), static_cast<int>(k & 0xFF), m_params[k].arpLevel, ueId, qfi,
++                       q.fiveQi, q.arpLevel, cell);
++        reapply(k);
++    }
++    m_adm[key] = {true, false};
++    return true;
++}
++
++// after a release: the flows waiting for room, the highest ARP priority first, without pre-emption
++void RadioScheduler::readmit()
++{
++    std::vector<uint64_t> waiting;
++    for (auto &[k, a] : m_adm)
++        if (!a.admitted && m_params.count(k))
++            waiting.push_back(k);
++    std::sort(waiting.begin(), waiting.end(),
++              [this](uint64_t x, uint64_t y) { return m_params[x].arpLevel < m_params[y].arpLevel; });
++    for (uint64_t k : waiting)
++    {
++        bool preempted = m_adm[k].preempted;
++        if (admit(k, false))
++        {
++            m_logger->info("radio scheduler: UE[%d] QFI[%d] ARP[%d] admitted again", static_cast<int>(k >> 16),
++                           static_cast<int>(k & 0xFF), m_params[k].arpLevel);
++            reapply(k);
++        }
++        else
++            m_adm[k].preempted = preempted;
++    }
++}
++
++// after a change of the configuration: every flow again, the highest ARP priority first, without pre-emption
++void RadioScheduler::rebuildAdmission()
++{
++    m_adm.clear();
++    m_admPreempted = m_admRejected = 0;
++    std::vector<uint64_t> keys;
++    for (auto &[k, q] : m_params)
++        keys.push_back(k);
++    std::sort(keys.begin(), keys.end(),
++              [this](uint64_t x, uint64_t y) { return m_params[x].arpLevel < m_params[y].arpLevel; });
++    for (uint64_t k : keys)
++        if (isGbr(m_params[k]))
++            admit(k, false);
++}
++
++/* ------------------------------------------------------------------ commands */
++
++void RadioScheduler::drainInbox(bool bypass)
++{
++    std::vector<Cmd> cmds;
++    {
++        std::lock_guard<std::mutex> lock(m_inboxMutex);
++        cmds.swap(m_inbox);
++    }
++    for (auto &c : cmds)
++    {
++        uint64_t key = MakeFlowKey(c.ueId, c.psi, c.qfi);
++        switch (c.type)
++        {
++        case Cmd::ENQUEUE:
++            if (bypass)
++            {
++                if (c.dir == DL)
++                    m_dlSink(c.ueId, c.psi, std::move(c.data), c.tos);
++                else
++                    m_ulSink(c.to, c.data, c.tos);
++            }
++            else
++                handleEnqueue(c);
++            break;
++        case Cmd::FLOW_UPDATE:
++            m_params[key] = c.qos;
++            if (m_cfg.gbrAdmitKbps > 0 && isGbr(c.qos) && !admit(key, true))
++            {
++                m_admRejected++;
++                m_logger->warn("radio scheduler: UE[%d] QFI[%d] 5QI[%d] ARP[%d] not admitted: no GBR room in its cell",
++                               c.ueId, c.qfi, c.qos.fiveQi, c.qos.arpLevel);
++            }
++            for (auto &flows : m_flows)
++            {
++                auto it = flows.find(key);
++                if (it != flows.end())
++                {
++                    it->second->stale = false;
++                    applyParams(*it->second);
++                }
++            }
++            if (!m_cfg.phyNr && c.qos.resourceType != 0 && StandardFiveQi(c.qos.fiveQi).resourceType != 0 &&
++                m_cfg.gbrCapKbps <= 0 && (c.qos.gfbrDl > m_cfg.rateKbps[DL] * 1000.0 ||
++                                          c.qos.gfbrUl > m_cfg.rateKbps[UL] * 1000.0))
++                m_logger->warn("radio scheduler: QFI[%d] 5QI[%d] GFBR %llu/%llu kbps exceeds the cell capacity",
++                               c.qfi, c.qos.fiveQi, static_cast<unsigned long long>(c.qos.gfbrDl / 1000),
++                               static_cast<unsigned long long>(c.qos.gfbrUl / 1000));
++            break;
++        case Cmd::FLOW_REMOVE:
++            m_params.erase(key);
++            if (m_adm.erase(key))
++                readmit();
++            for (auto &flows : m_flows)
++            {
++                auto it = flows.find(key);
++                if (it != flows.end())
++                {
++                    it->second->stale = true; // removed when the queue is empty
++                    it->second->remapQfi = c.tos;
++                }
++            }
++            break;
++        case Cmd::SESSION_REMOVE: {
++            int ue = c.ueId, psi = c.psi;
++            for (auto it = m_params.begin(); it != m_params.end();)
++                it = (static_cast<int>(it->first >> 16) == ue && static_cast<int>((it->first >> 8) & 0xFF) == psi)
++                         ? m_params.erase(it)
++                         : std::next(it);
++            removeFlows([ue, psi](const Flow &f) { return f.ueId == ue && f.psi == psi; }, true);
++            for (auto it = m_adm.begin(); it != m_adm.end();)
++                it = (static_cast<int>(it->first >> 16) == ue && static_cast<int>((it->first >> 8) & 0xFF) == psi)
++                         ? m_adm.erase(it)
++                         : std::next(it);
++            readmit();
++            break;
++        }
++        case Cmd::UE_REMOVE: {
++            int ue = c.ueId;
++            for (auto it = m_params.begin(); it != m_params.end();)
++                it = static_cast<int>(it->first >> 16) == ue ? m_params.erase(it) : std::next(it);
++            removeFlows([ue](const Flow &f) { return f.ueId == ue; }, true);
++            for (auto it = m_adm.begin(); it != m_adm.end();)
++                it = static_cast<int>(it->first >> 16) == ue ? m_adm.erase(it) : std::next(it);
++            m_ues.erase(ue);
++            readmit();
++            break;
++        }
++        }
++    }
++}
++
++void RadioScheduler::handleEnqueue(Cmd &c)
++{
++    uint64_t key = MakeFlowKey(c.ueId, c.psi, c.qfi);
++    auto &flows = m_flows[c.dir];
++    auto it = flows.find(key);
++    if (it == flows.end())
++    {
++        auto f = std::make_unique<Flow>();
++        f->key = key;
++        f->dir = c.dir;
++        f->ueId = c.ueId;
++        f->psi = c.psi;
++        f->qfi = c.qfi;
++        applyParams(*f);
++        // GFBR and MFBR buckets full when the flow is created (token bucket): the first packet
++        // of a GBR flow does not wait for the credit accumulated over several slots
++        f->gbrCredit = std::max(f->gbrRate * 20, MAX_BURST_BYTES);
++        f->mbrCredit = std::max(f->mbrRate * 20, MAX_BURST_BYTES);
++        it = flows.emplace(key, std::move(f)).first;
++    }
++    Flow &f = *it->second;
++    f.tos = c.tos;
++    f.stale = false;
++
++    bool full = m_cfg.mode == SchedMode::FIFO ? m_queued[c.dir] >= static_cast<size_t>(m_cfg.queuePkts)
++                                              : f.pkts.size() >= static_cast<size_t>(m_cfg.queuePkts);
++    uint32_t size = static_cast<uint32_t>(c.radioBytes) + static_cast<uint32_t>(m_cfg.l2Overhead);
++    if (full)
++    {
++        f.st.dropQfull++;
++        return;
++    }
++    auto *p = new Pkt();
++    p->data = std::move(c.data);
++    p->to = c.to;
++    p->ueId = c.ueId;
++    p->psi = c.psi;
++    p->qfi = c.qfi;
++    p->tos = c.tos;
++    p->size = p->left = std::max<uint32_t>(size, 1);
++    p->enqNs = c.tNs;
++    if (m_cfg.phyNr && c.dir == UL)
++    {
++        // the UE buffer: the gNB learns of the data with the SR, the BSR or the configured grant
++        UeState &u = ue(c.ueId);
++        bool empty = u.ulQueued == 0;
++        p->eligibleSlot = ulEligibleSlot(c.ueId, f, empty);
++        if (empty)
++            u.ulNextGrant = p->eligibleSlot;
++        else
++            p->eligibleSlot = std::max(p->eligibleSlot, u.ulNextGrant); // not before the first grant
++        if (!f.pkts.empty())
++            p->eligibleSlot = std::max(p->eligibleSlot, f.pkts.back()->eligibleSlot);
++        u.ulQueued++;
++        u.accessSumMs += static_cast<double>(p->eligibleSlot - m_slot) * m_cfg.slotUs / 1000.0;
++        u.accessN++;
++    }
++    f.pkts.push_back(p);
++    m_queued[c.dir]++;
++    f.st.enqPkts++;
++    f.st.enqBytes += p->size;
++}
++
++void RadioScheduler::removeFlows(const std::function<bool(const Flow &)> &match, bool dropQueued)
++{
++    for (int d = 0; d < 2; d++)
++    {
++        auto &hq = m_harq[d];
++        hq.erase(std::remove_if(hq.begin(), hq.end(), [&match](const Tb &tb) { return match(*tb.flow); }),
++                 hq.end());
++        for (auto it = m_flows[d].begin(); it != m_flows[d].end();)
++        {
++            Flow &f = *it->second;
++            if (!match(f))
++            {
++                ++it;
++                continue;
++            }
++            for (auto *p : f.pkts)
++            {
++                if (dropQueued)
++                    f.st.dropRemoved++;
++                delete p;
++                m_queued[d]--;
++                if (d == UL && m_ues.count(f.ueId) && m_ues[f.ueId].ulQueued > 0)
++                    m_ues[f.ueId].ulQueued--;
++            }
++            f.pkts.clear();
++            m_retired[d][f.fiveQi].add(f.st);
++            it = m_flows[d].erase(it);
++        }
++    }
++}
++
++void RadioScheduler::collectStale()
++{
++    for (int d = 0; d < 2; d++)
++    {
++        for (auto it = m_flows[d].begin(); it != m_flows[d].end();)
++        {
++            Flow &f = *it->second;
++            // with the queue empty no TB in HARQ refers to the packets of the flow
++            if (f.stale && f.pkts.empty())
++            {
++                m_retired[d][f.fiveQi].add(f.st);
++                it = m_flows[d].erase(it);
++            }
++            else
++                ++it;
++        }
++    }
++}
++
++/* ------------------------------------------------------------------ slot */
++
++void RadioScheduler::run()
++{
++    prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
++    reloadConfig(true);
++    m_lastStatsNs = NowNs();
++
++    while (!m_stop)
++    {
++        if (m_cfg.mode == SchedMode::OFF)
++        {
++            // direct path: the scheduler only checks the configuration file
++            drainInbox(true);
++            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            reloadConfig(false);
++            int64_t now = NowNs();
++            if (now - m_lastStatsNs >= static_cast<int64_t>(m_cfg.statsMs) * 1000000LL)
++            {
++                m_lastStatsNs = now;
++                writeStats(now);
++            }
++            continue;
++        }
++
++        int64_t slotNs = static_cast<int64_t>(m_cfg.slotUs) * 1000;
++        int64_t next = NowNs();
++        uint64_t reloadEvery = std::max<uint64_t>(1, 100000 / static_cast<uint64_t>(m_cfg.slotUs));
++        while (!m_stop && m_cfg.mode != SchedMode::OFF)
++        {
++            next += slotNs;
++            timespec ts{static_cast<time_t>(next / 1000000000LL), static_cast<long>(next % 1000000000LL)};
++            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR)
++            {
++            }
++            m_slot++;
++            m_slotsSinceLoad++;
++            drainInbox(false);
++            if (m_slot % reloadEvery == 0 && reloadConfig(false))
++                break; // new slot parameters or mode off
++            int64_t now = NowNs();
++            if (m_cfg.pdbDiscard)
++                for (auto &flows : m_flows)
++                    for (auto &fl : flows)
++                        pdbDiscard(*fl.second, now);
++            if (m_cfg.phyNr)
++            {
++                updateChannels();
++                runSlotPhy(DL);
++                runSlotPhy(UL);
++            }
++            else
++            {
++                runSlot(DL);
++                runSlot(UL);
++            }
++            now = NowNs();
++            if (now - next > 10 * slotNs)
++            {
++                m_overruns++;
++                next = now;
++            }
++            if (now - m_lastStatsNs >= static_cast<int64_t>(m_cfg.statsMs) * 1000000LL)
++            {
++                m_lastStatsNs = now;
++                collectStale();
++                writeStats(now);
++            }
++        }
++    }
++    flushAll(false);
++}
++
++void RadioScheduler::runSlot(int dir)
++{
++    double b = m_frac[dir] + m_capBytes[dir];
++    uint32_t budget = static_cast<uint32_t>(b);
++    m_frac[dir] = b - budget;
++    const uint32_t start = budget;
++
++    for (auto &fl : m_flows[dir])
++    {
++        Flow &f = *fl.second;
++        if (f.gbrRate > 0)
++            f.gbrCredit = std::min(f.gbrCredit + f.gbrRate, std::max(f.gbrRate * 20, MAX_BURST_BYTES));
++        if (f.mbrRate > 0)
++            f.mbrCredit = std::min(f.mbrCredit + f.mbrRate, std::max(f.mbrRate * 20, MAX_BURST_BYTES));
++    }
++
++    // HARQ retransmissions first
++    auto &hq = m_harq[dir];
++    while (!hq.empty() && hq.front().dueSlot <= m_slot && budget > 0)
++    {
++        if (hq.front().bytes > budget && budget < start)
++            break;
++        budget = hq.front().bytes > budget ? 0 : budget - hq.front().bytes;
++        Tb tb = std::move(hq.front());
++        hq.pop_front();
++        transmit(std::move(tb), dir);
++    }
++
++    if (budget > 0 && m_queued[dir] > 0)
++    {
++        if (m_cfg.mode == SchedMode::FIFO)
++        {
++            while (budget > 0)
++            {
++                Flow *best = nullptr;
++                int64_t bestT = INT64_MAX;
++                for (auto &fl : m_flows[dir])
++                {
++                    Flow &f = *fl.second;
++                    if (backlogged(f) && f.pkts[f.firstUnsched]->enqNs < bestT)
++                    {
++                        best = &f;
++                        bestT = f.pkts[f.firstUnsched]->enqNs;
++                    }
++                }
++                if (best == nullptr)
++                    break;
++                uint32_t g = grant(*best, std::min(budget, best->pkts[best->firstUnsched]->left), dir);
++                if (g == 0)
++                    break;
++                budget -= g;
++            }
++        }
++        else
++        {
++            std::vector<Flow *> list;
++            for (auto &fl : m_flows[dir])
++                if (backlogged(*fl.second))
++                    list.push_back(fl.second.get());
++
++            // GBR: GBR flows first, up to the GFBR (and the MFBR), in priority order
++            if (m_cfg.mode == SchedMode::GBR)
++            {
++                std::vector<Flow *> gbr;
++                for (auto *f : list)
++                    if (f->resType != 0 && f->gbrRate > 0)
++                        gbr.push_back(f);
++                std::stable_sort(gbr.begin(), gbr.end(), [](Flow *a, Flow *b) { return a->prio < b->prio; });
++                for (auto *f : gbr)
++                {
++                    if (budget == 0)
++                        break;
++                    double lim = std::min<double>(budget, std::floor(f->gbrCredit));
++                    if (f->mbrRate > 0)
++                        lim = std::min(lim, std::floor(f->mbrCredit));
++                    if (lim < 1 || !backlogged(*f))
++                        continue;
++                    uint32_t g = grant(*f, static_cast<uint32_t>(lim), dir);
++                    f->gbrCredit -= g;
++                    budget -= g;
++                }
++            }
++
++            auto levelOf = [this](const Flow *f) { return m_cfg.mode == SchedMode::BANDS ? f->band : f->prio; };
++            std::stable_sort(list.begin(), list.end(),
++                             [&levelOf](Flow *a, Flow *b) { return levelOf(a) < levelOf(b); });
++            size_t i = 0;
++            while (i < list.size() && budget > 0)
++            {
++                size_t j = i;
++                while (j < list.size() && levelOf(list[j]) == levelOf(list[i]))
++                    j++;
++                size_t n = j - i, off = static_cast<size_t>(m_slot % n);
++                bool progress = true;
++                while (budget > 0 && progress)
++                {
++                    progress = false;
++                    for (size_t k = 0; k < n && budget > 0; k++)
++                    {
++                        Flow *f = list[i + (off + k) % n];
++                        if (!backlogged(*f))
++                            continue;
++                        uint32_t lim = std::min(budget, RR_QUANTUM);
++                        if (m_cfg.mode == SchedMode::GBR && f->mbrRate > 0)
++                            lim = std::min<uint32_t>(lim, static_cast<uint32_t>(std::max(0.0, std::floor(f->mbrCredit))));
++                        if (lim == 0)
++                            continue;
++                        uint32_t g = grant(*f, lim, dir);
++                        if (g > 0)
++                        {
++                            budget -= g;
++                            progress = true;
++                        }
++                    }
++                }
++                i = j;
++            }
++        }
++    }
++    m_usedBytes[dir] += start - budget;
++}
++
++/* ------------------------------------------------------------------ phy=nr */
++
++char RadioScheduler::slotType(uint64_t slot) const
++{
++    if (!m_cfg.tdd)
++        return 'F';
++    return m_cfg.tddPattern[static_cast<size_t>(slot % m_cfg.tddPattern.size())];
++}
++
++int RadioScheduler::dataSymbols(int dir, char type) const
++{
++    switch (type)
++    {
++    case 'D': return dir == DL ? 14 - m_cfg.pdcchSymbols : 0;
++    case 'U': return dir == UL ? 14 : 0;
++    case 'S': return dir == DL ? std::max(0, m_cfg.specialDlSymbols - m_cfg.pdcchSymbols) : 0;
++    default: return dir == DL ? 14 - m_cfg.pdcchSymbols : 14; // FDD: both directions in every slot
++    }
++}
++
++int RadioScheduler::rePerPrb(int dir, char type) const
++{
++    int sym = dataSymbols(dir, type);
++    return sym <= 0 ? 0 : std::clamp(12 * sym - m_cfg.dmrsRe, 0, 156);
++}
++
++uint32_t RadioScheduler::tbBytes(int prbs, int mcs, int dir, char type) const
++{
++    const auto &t = phy::McsTable(m_cfg.qam256);
++    mcs = std::clamp(mcs, 0, static_cast<int>(t.size()) - 1);
++    return static_cast<uint32_t>(phy::Tbs(prbs, rePerPrb(dir, type), t[static_cast<size_t>(mcs)], m_cfg.layers[dir]) / 8);
++}
++
++int RadioScheduler::prbsFor(uint32_t bytes, int mcs, int dir, char type, int maxPrbs) const
++{
++    // smallest number of resource blocks whose transport block carries `bytes`
++    int lo = 1, hi = maxPrbs;
++    if (hi < 1)
++        return 0;
++    if (tbBytes(hi, mcs, dir, type) < bytes)
++        return hi;
++    while (lo < hi)
++    {
++        int mid = (lo + hi) / 2;
++        if (tbBytes(mid, mcs, dir, type) >= bytes)
++            hi = mid;
++        else
++            lo = mid + 1;
++    }
++    return lo;
++}
++
++RadioScheduler::UeState &RadioScheduler::ue(int ueId)
++{
++    UeState &u = m_ues[ueId];
++    if (!u.configured)
++    {
++        u.ip = UeIpOf(ueId);
++        auto it = m_cfg.ueChannel.find(u.ip);
++        phy::ChannelConfig cc = it != m_cfg.ueChannel.end() ? it->second : m_cfg.ueDefault;
++        cc.cell = std::clamp(cc.cell, 0, m_cfg.cells - 1);
++        u.channel.configure(cc, m_rng);
++        for (int d = 0; d < 2; d++)
++        {
++            u.sinrDb[d] = u.reportedDb[d] = u.channel.sinrDb(d, 0);
++            u.mcs[d] = m_cfg.la == 0 ? m_cfg.mcsFixed[d] : phy::McsFor(u.reportedDb[d], m_cfg.qam256);
++        }
++        u.cqi = phy::CqiFor(u.sinrDb[DL], m_cfg.qam256);
++        u.configured = true;
++    }
++    return u;
++}
++
++uint64_t RadioScheduler::ulEligibleSlot(int ueId, const Flow &f, bool bufferEmpty)
++{
++    uint64_t now = m_slot;
++    // dynamic grant: data that finds the buffer empty waits for the next scheduling request occasion of the UE
++    // (TS 38.321 clause 5.4.4), its decoding and the uplink grant k2 slots before the PUSCH (TS 38.214 clause
++    // 6.1.2.1); data behind data already granted goes with the buffer status report
++    uint64_t dynamic = now + 1 + static_cast<uint64_t>(m_cfg.k2Slots);
++    if (bufferEmpty)
++    {
++        uint64_t per = static_cast<uint64_t>(m_cfg.srPeriodSlots), off = static_cast<uint64_t>(ueId) % per;
++        uint64_t sr = (now / per) * per + off;
++        if (sr <= now)
++            sr += per;
++        dynamic = sr + 1 + static_cast<uint64_t>(m_cfg.k2Slots);
++    }
++    if (m_cfg.cgPeriodSlots <= 0 ||
++        std::find(m_cfg.cg5qi.begin(), m_cfg.cg5qi.end(), f.fiveQi) == m_cfg.cg5qi.end())
++        return dynamic;
++    // configured grant (TS 38.321 clause 5.8.2) for the flows of these 5QIs
++    uint64_t per = static_cast<uint64_t>(m_cfg.cgPeriodSlots), off = static_cast<uint64_t>(ueId) % per;
++    if (m_cfg.cgType == 2)
++    {
++        // type 2: activated with a DCI when a talk spurt starts, its occasions aligned to the arrival of the
++        // frames (a gNB that learns the phase of the codec from the first requests); released after two
++        // periods without data. The first packet of the spurt uses the scheduling request.
++        UeState &u = ue(ueId);
++        bool spurt = u.cgActive && now <= u.cgLastData + 2 * per;
++        u.cgLastData = now;
++        if (!spurt)
++        {
++            u.cgActive = true;
++            u.cgOffset = (now + 1) % per;
++            return dynamic;
++        }
++        off = u.cgOffset;
++    }
++    uint64_t next = (now / per) * per + off;
++    if (next <= now)
++        next += per;
++    // without the SR mask the UE also asks for a grant: whichever comes first
++    return m_cfg.cgSrMask ? next : std::min(next, dynamic);
++}
++
++void RadioScheduler::updateChannels()
++{
++    double dtS = m_cfg.slotUs / 1e6;
++    char type = slotType(m_slot);
++    m_slotsByType[type == 'U' ? 2 : type == 'S' ? 1 : 0]++;
++    uint64_t period = static_cast<uint64_t>(m_cfg.cqiPeriodSlots);
++    for (auto &[id, u] : m_ues)
++    {
++        if (!u.configured)
++            ue(id);
++        u.channel.step(dtS, m_rng);
++        int cell = u.channel.config().cell;
++        for (int d = 0; d < 2; d++)
++        {
++            // interference: the most loaded of the other cells in the direction
++            double load = 0;
++            for (int c = 0; c < static_cast<int>(m_cells.size()); c++)
++                if (c != cell)
++                    load = std::max(load, m_cells[static_cast<size_t>(c)].load[d]);
++            u.sinrDb[d] = u.channel.sinrDb(d, load);
++            u.sinrSum[d] += u.sinrDb[d];
++            u.sinrN[d]++;
++        }
++        // CSI report of the UE (CQI, downlink) and uplink measurement of the gNB, every period,
++        // known to the gNB cqi_delay slots later
++        if (m_slot % period == static_cast<uint64_t>(id) % period)
++        {
++            u.pendingCqi = phy::CqiFor(u.sinrDb[DL], m_cfg.qam256);
++            const auto &t = phy::CqiTable(m_cfg.qam256);
++            u.pendingDb[DL] = u.pendingCqi > 0 ? phy::Sinr10(phy::Efficiency(t[static_cast<size_t>(u.pendingCqi)]))
++                                               : phy::Sinr10(phy::Efficiency(t[1])) - 3.0;
++            u.pendingDb[UL] = std::round(u.sinrDb[UL]);
++            u.pendingAt[DL] = u.pendingAt[UL] = m_slot + static_cast<uint64_t>(m_cfg.cqiDelaySlots);
++        }
++        for (int d = 0; d < 2; d++)
++        {
++            if (u.pendingAt[d] != 0 && m_slot >= u.pendingAt[d])
++            {
++                u.reportedDb[d] = u.pendingDb[d];
++                if (d == DL)
++                    u.cqi = u.pendingCqi;
++                u.pendingAt[d] = 0;
++            }
++            double est = u.reportedDb[d] + (m_cfg.la == 2 ? u.ollaDb[d] : 0.0);
++            u.mcs[d] = m_cfg.la == 0 ? m_cfg.mcsFixed[d] : phy::McsFor(est, m_cfg.qam256);
++        }
++    }
++}
++
++void RadioScheduler::runSlotPhy(int dir)
++{
++    char type = slotType(m_slot);
++    m_curType = type;
++    for (auto &fl : m_flows[dir])
++    {
++        Flow &f = *fl.second;
++        if (f.gbrRate > 0)
++            f.gbrCredit = std::min(f.gbrCredit + f.gbrRate, std::max(f.gbrRate * 20, MAX_BURST_BYTES));
++        if (f.mbrRate > 0)
++            f.mbrCredit = std::min(f.mbrCredit + f.mbrRate, std::max(f.mbrRate * 20, MAX_BURST_BYTES));
++    }
++    int prbs = dataSymbols(dir, type) > 0 ? m_nPrb : 0;
++    auto &left = m_prbLeft[dir];
++    for (size_t c = 0; c < m_cells.size(); c++)
++    {
++        left[c] = prbs;
++        m_cells[c].prbAvail[dir] += static_cast<uint64_t>(prbs);
++    }
++    if (prbs == 0)
++        return; // the TDD pattern gives this slot to the other direction
++
++    // HARQ retransmissions: the same resource blocks and MCS, in the cell of the UE
++    auto &hq = m_harq[dir];
++    size_t n = hq.size();
++    for (size_t i = 0; i < n && !hq.empty(); i++)
++    {
++        Tb tb = std::move(hq.front());
++        hq.pop_front();
++        int cell = ue(tb.flow->ueId).channel.config().cell;
++        if (tb.dueSlot > m_slot || left[static_cast<size_t>(cell)] < tb.prbs)
++        {
++            if (tb.dueSlot <= m_slot)
++                tb.dueSlot = m_slot + 1;
++            hq.push_back(std::move(tb));
++            continue;
++        }
++        left[static_cast<size_t>(cell)] -= tb.prbs;
++        transmit(std::move(tb), dir);
++    }
++
++    for (size_t c = 0; c < m_cells.size(); c++)
++    {
++        std::vector<Flow *> list;
++        for (auto &fl : m_flows[dir])
++            if (backlogged(*fl.second) && ue(fl.second->ueId).channel.config().cell == static_cast<int>(c))
++                list.push_back(fl.second.get());
++        if (!list.empty() && left[c] > 0)
++        {
++            auto room = [this, dir, type, &left, c](const Flow &f) {
++                return tbBytes(left[c], m_ues[f.ueId].mcs[dir], dir, type);
++            };
++            scheduleFlows(dir, list, room, [&left, c]() { return left[c] <= 0; });
++        }
++        int used = prbs - left[c];
++        m_cells[c].prbUsed[dir] += static_cast<uint64_t>(used);
++        m_cells[c].load[dir] = static_cast<double>(used) / std::max(1, prbs);
++    }
++}
++
++void RadioScheduler::scheduleFlows(int dir, std::vector<Flow *> &list, const std::function<uint32_t(const Flow &)> &room,
++                                   const std::function<bool()> &exhausted)
++{
++    if (m_cfg.mode == SchedMode::FIFO)
++    {
++        while (!exhausted())
++        {
++            Flow *best = nullptr;
++            int64_t bestT = INT64_MAX;
++            for (auto *f : list)
++                if (backlogged(*f) && f->pkts[f->firstUnsched]->enqNs < bestT)
++                {
++                    best = f;
++                    bestT = f->pkts[f->firstUnsched]->enqNs;
++                }
++            if (best == nullptr)
++                break;
++            uint32_t lim = std::min(room(*best), best->pkts[best->firstUnsched]->left);
++            if (lim == 0 || grant(*best, lim, dir) == 0)
++                break;
++        }
++        return;
++    }
++    if (m_cfg.mode == SchedMode::GBR)
++    {
++        std::vector<Flow *> gbr;
++        for (auto *f : list)
++            if (f->resType != 0 && f->gbrRate > 0)
++                gbr.push_back(f);
++        std::stable_sort(gbr.begin(), gbr.end(), [](Flow *a, Flow *b) { return a->prio < b->prio; });
++        for (auto *f : gbr)
++        {
++            if (exhausted())
++                break;
++            double lim = std::min<double>(room(*f), std::floor(f->gbrCredit));
++            if (f->mbrRate > 0)
++                lim = std::min(lim, std::floor(f->mbrCredit));
++            if (lim < 1 || !backlogged(*f))
++                continue;
++            f->gbrCredit -= grant(*f, static_cast<uint32_t>(lim), dir);
++        }
++    }
++    auto levelOf = [this](const Flow *f) { return m_cfg.mode == SchedMode::BANDS ? f->band : f->prio; };
++    std::stable_sort(list.begin(), list.end(), [&levelOf](Flow *a, Flow *b) { return levelOf(a) < levelOf(b); });
++    size_t i = 0;
++    while (i < list.size() && !exhausted())
++    {
++        size_t j = i;
++        while (j < list.size() && levelOf(list[j]) == levelOf(list[i]))
++            j++;
++        size_t cnt = j - i, off = static_cast<size_t>(m_slot % cnt);
++        bool progress = true;
++        while (!exhausted() && progress)
++        {
++            progress = false;
++            for (size_t k = 0; k < cnt && !exhausted(); k++)
++            {
++                Flow *f = list[i + (off + k) % cnt];
++                if (!backlogged(*f))
++                    continue;
++                uint32_t lim = std::min(room(*f), RR_QUANTUM);
++                if (m_cfg.mode == SchedMode::GBR && f->mbrRate > 0)
++                    lim = std::min<uint32_t>(lim, static_cast<uint32_t>(std::max(0.0, std::floor(f->mbrCredit))));
++                if (lim > 0 && grant(*f, lim, dir) > 0)
++                    progress = true;
++            }
++        }
++        i = j;
++    }
++}
++
++uint32_t RadioScheduler::grant(Flow &f, uint32_t maxBytes, int dir)
++{
++    if (maxBytes == 0)
++        return 0;
++    Tb tb{};
++    tb.flow = &f;
++    uint32_t n = maxBytes;
++    while (n > 0 && f.firstUnsched < f.pkts.size())
++    {
++        Pkt *p = f.pkts[f.firstUnsched];
++        if (p->eligibleSlot > m_slot)
++            break; // uplink data the gNB has no grant for yet
++        uint32_t k = std::min(n, p->left);
++        p->left -= k;
++        p->pendingTb++;
++        tb.pkts.push_back(p);
++        tb.bytes += k;
++        n -= k;
++        if (p->left == 0)
++            f.firstUnsched++;
++    }
++    uint32_t g = tb.bytes;
++    if (g == 0)
++        return 0;
++    if (f.mbrRate > 0)
++        f.mbrCredit -= g;
++    if (m_cfg.phyNr)
++    {
++        UeState &u = ue(f.ueId);
++        size_t cell = static_cast<size_t>(u.channel.config().cell);
++        tb.mcs = u.mcs[dir];
++        tb.prbs = std::max(1, prbsFor(g, tb.mcs, dir, m_curType, m_prbLeft[dir][cell]));
++        m_prbLeft[dir][cell] -= tb.prbs;
++        u.prbUsed[dir] += static_cast<uint64_t>(tb.prbs);
++        u.mcsSum[dir] += static_cast<uint64_t>(tb.mcs);
++        u.mcsN[dir]++;
++    }
++    transmit(std::move(tb), dir);
++    return g;
++}
++
++void RadioScheduler::transmit(Tb &&tb, int dir)
++{
++    Flow &f = *tb.flow;
++    tb.tx++;
++    f.st.harqTx++;
++    if (tb.tx > 1)
++        f.st.harqRetx++;
++    double pErr = tb.tx == 1 ? m_cfg.bler : (m_cfg.blerRetx >= 0 ? m_cfg.blerRetx : m_cfg.bler);
++    UeState *u = nullptr;
++    if (m_cfg.phyNr)
++    {
++        // BLER of the MCS at the SINR of this slot; the retransmissions add their energy (chase combining)
++        u = &ue(f.ueId);
++        tb.sinrLinSum += std::pow(10.0, u->sinrDb[dir] / 10.0);
++        const auto &t = phy::McsTable(m_cfg.qam256);
++        pErr = phy::Bler(10.0 * std::log10(tb.sinrLinSum),
++                         phy::Efficiency(t[static_cast<size_t>(std::clamp(tb.mcs, 0, static_cast<int>(t.size()) - 1))]));
++    }
++    bool fail = pErr > 0 && std::uniform_real_distribution<double>(0.0, 1.0)(m_rng) < pErr;
++    if (u != nullptr && tb.tx == 1)
++    {
++        // outer loop link adaptation: steps keep the first transmissions at bler_target
++        u->firstTx[dir]++;
++        if (fail)
++        {
++            u->firstNack[dir]++;
++            u->ollaDb[dir] -= m_cfg.ollaStepDb;
++        }
++        else
++            u->ollaDb[dir] += m_cfg.ollaStepDb * m_cfg.blerTarget / (1.0 - m_cfg.blerTarget);
++        u->ollaDb[dir] = std::clamp(u->ollaDb[dir], -15.0, 10.0);
++    }
++    if (fail)
++    {
++        if (tb.tx - 1 < m_cfg.harqMaxRetx)
++        {
++            tb.dueSlot = m_slot + static_cast<uint64_t>(m_cfg.harqRttSlots);
++            m_harq[dir].push_back(std::move(tb));
++            return;
++        }
++        f.st.harqFail++; // retransmissions exhausted: residual loss
++        for (auto *p : tb.pkts)
++        {
++            p->lost = true;
++            p->pendingTb--;
++        }
++    }
++    else
++    {
++        for (auto *p : tb.pkts)
++            p->pendingTb--;
++    }
++    for (auto *p : tb.pkts)
++        if (p->left == 0 && p->pendingTb == 0)
++            p->done = true;
++    deliver(f);
++}
++
++void RadioScheduler::deliver(Flow &f)
++{
++    if (m_cfg.inOrder)
++    {
++        // in-order delivery, like PDCP: a packet being retransmitted holds back the following ones
++        while (!f.pkts.empty() && f.pkts.front()->done)
++        {
++            Pkt *p = f.pkts.front();
++            f.pkts.pop_front();
++            f.firstUnsched--;
++            finishPacket(f, p);
++        }
++        return;
++    }
++    for (size_t i = 0; i < f.firstUnsched;)
++    {
++        Pkt *p = f.pkts[i];
++        if (p->done)
++        {
++            f.pkts.erase(f.pkts.begin() + static_cast<long>(i));
++            f.firstUnsched--;
++            finishPacket(f, p);
++        }
++        else
++            i++;
++    }
++}
++
++void RadioScheduler::finishPacket(Flow &f, Pkt *p)
++{
++    m_queued[f.dir]--;
++    if (f.dir == UL && m_ues.count(f.ueId) && m_ues[f.ueId].ulQueued > 0)
++        m_ues[f.ueId].ulQueued--;
++    if (p->lost)
++        f.st.lostPkts++;
++    else
++    {
++        double d = static_cast<double>(NowNs() - p->enqNs) / 1e6;
++        f.st.delaySumMs += d;
++        f.st.delayMaxMs = std::max(f.st.delayMaxMs, d);
++        f.st.txPkts++;
++        f.st.txBytes += p->size;
++        emit(p, f);
++    }
++    delete p;
++}
++
++void RadioScheduler::emit(Pkt *p, Flow &f)
++{
++    if (f.dir == DL)
++    {
++        m_dlSink(p->ueId, p->psi, std::move(p->data), p->tos);
++        return;
++    }
++    // Flow released while the packet was queued: the UPF no longer has its PDR and would
++    // drop it (Off-filter). As the UE does with new packets, the packet leaves on the default
++    // flow: QFI rewritten in the PDU Session Container (TS 38.415) of the already encoded GTP-U header
++    // (byte 11 = type 0x85, 12 = length, 13 = PDU type, 14 = QFI in the 6 low bits)
++    uint8_t *d = p->data.data();
++    if (f.stale && f.remapQfi > 0 && p->data.length() > 15 && (d[0] & 0x04) && d[11] == 0x85 && d[12] >= 1)
++    {
++        d[14] = static_cast<uint8_t>((d[14] & 0xC0) | (f.remapQfi & 0x3F));
++        ulQfiRemapped++;
++    }
++    m_ulSink(p->to, p->data, p->tos);
++}
++
++void RadioScheduler::pdbDiscard(Flow &f, int64_t nowNs)
++{
++    // AN-PDB = PDB of the 5QI minus the CN-PDB (20 ms; 1 ms for delay-critical, TS 23.501 5.7.3.4)
++    double anPdb = std::max(1, f.pdbMs - (f.resType == 2 ? 1 : 20));
++    for (size_t i = f.firstUnsched; i < f.pkts.size();)
++    {
++        Pkt *p = f.pkts[i];
++        if (p->left == p->size && p->pendingTb == 0 && static_cast<double>(nowNs - p->enqNs) / 1e6 > anPdb)
++        {
++            f.pkts.erase(f.pkts.begin() + static_cast<long>(i));
++            m_queued[f.dir]--;
++            if (f.dir == UL && m_ues.count(f.ueId) && m_ues[f.ueId].ulQueued > 0)
++                m_ues[f.ueId].ulQueued--;
++            f.st.dropPdb++;
++            delete p;
++        }
++        else
++            i++;
++    }
++}
++
++void RadioScheduler::flushAll(bool send)
++{
++    for (int d = 0; d < 2; d++)
++    {
++        m_harq[d].clear();
++        for (auto &fl : m_flows[d])
++        {
++            Flow &f = *fl.second;
++            for (auto *p : f.pkts)
++            {
++                if (send && !p->lost)
++                    emit(p, f);
++                delete p;
++            }
++            f.pkts.clear();
++            f.firstUnsched = 0;
++        }
++        m_queued[d] = 0;
++    }
++    for (auto &[id, u] : m_ues)
++        u.ulQueued = 0;
++}
++
++/* ------------------------------------------------------------------ statistics */
++
++static void AppendStats(std::ostringstream &out, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
++static void AppendStats(std::ostringstream &out, const char *fmt, ...)
++{
++    char buf[1024];
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(buf, sizeof(buf), fmt, ap);
++    va_end(ap);
++    out << buf;
++}
++
++static void AppendCounters(std::ostringstream &out, const char *prefix, const RadioScheduler *, uint64_t enqPkts,
++                           uint64_t txPkts, uint64_t txBytes, uint64_t dropQfull, uint64_t dropPdb, uint64_t dropRemoved,
++                           uint64_t lost, uint64_t harqTx, uint64_t harqRetx, uint64_t harqFail, double delaySum,
++                           double delayMax)
++{
++    AppendStats(out,
++                "%s enq=%llu tx=%llu tx_kbytes=%.1f drop_qfull=%llu drop_pdb=%llu drop_rel=%llu lost=%llu harq_tx=%llu "
++                "harq_retx=%llu harq_fail=%llu delay_avg_ms=%.2f delay_max_ms=%.2f\n",
++                prefix, static_cast<unsigned long long>(enqPkts), static_cast<unsigned long long>(txPkts),
++                static_cast<double>(txBytes) / 1000.0, static_cast<unsigned long long>(dropQfull),
++                static_cast<unsigned long long>(dropPdb), static_cast<unsigned long long>(dropRemoved),
++                static_cast<unsigned long long>(lost), static_cast<unsigned long long>(harqTx),
++                static_cast<unsigned long long>(harqRetx), static_cast<unsigned long long>(harqFail),
++                txPkts ? delaySum / static_cast<double>(txPkts) : 0.0, delayMax);
++}
++
++void RadioScheduler::writeStats(int64_t nowNs)
++{
++    if (m_cfg.statsFile.empty())
++        return;
++    std::ostringstream out;
++    double up = static_cast<double>(nowNs - m_loadedNs) / 1e9;
++    AppendStats(out,
++                "# radio-sched mode=%s slot_us=%d dl_kbps=%.0f ul_kbps=%.0f queue_pkts=%d bler=%.4f bler_retx=%.4f "
++                "harq_rtt=%d harq_max=%d pdb_discard=%d in_order=%d l2_overhead=%d gbr_cap_kbps=%.0f ul_qfi=%s\n",
++                ModeName(m_cfg.mode), m_cfg.slotUs, m_cfg.rateKbps[DL], m_cfg.rateKbps[UL], m_cfg.queuePkts,
++                m_cfg.bler, m_cfg.blerRetx >= 0 ? m_cfg.blerRetx : m_cfg.bler, m_cfg.harqRttSlots, m_cfg.harqMaxRetx,
++                m_cfg.pdbDiscard ? 1 : 0, m_cfg.inOrder ? 1 : 0, m_cfg.l2Overhead, m_cfg.gbrCapKbps,
++                m_cfg.ulQfiFromUe ? "ue" : "reflective");
++    if (m_cfg.gbrAdmitKbps > 0)
++        AppendStats(out, "# gbr_admission_kbps=%.0f preempted=%llu not_admitted=%llu\n", m_cfg.gbrAdmitKbps,
++                    static_cast<unsigned long long>(m_admPreempted), static_cast<unsigned long long>(m_admRejected));
++    AppendStats(out, "# since_s=%.1f slots=%llu overruns=%llu config=%s\n", up,
++                static_cast<unsigned long long>(m_slotsSinceLoad), static_cast<unsigned long long>(m_overruns),
++                m_confPath.c_str());
++    if (m_cfg.phyNr)
++    {
++        AppendStats(out,
++                    "# phy=nr scs_khz=%d bw_mhz=%d prb=%d slot_us=%d duplex=%s pattern=%s mcs_table=%s layers_dl=%d "
++                    "layers_ul=%d la=%s bler_target=%.2f cqi_period=%d cqi_delay=%d sr_period=%d k2=%d cg_period=%d "
++                    "cg_type=%d cg_sr_mask=%d cells=%d slots_d=%llu slots_s=%llu slots_u=%llu\n",
++                    m_cfg.scsKhz, m_cfg.bwMhz, m_nPrb, m_cfg.slotUs, m_cfg.tdd ? "tdd" : "fdd",
++                    m_cfg.tdd ? m_cfg.tddPattern.c_str() : "-", m_cfg.qam256 ? "256qam" : "64qam", m_cfg.layers[DL],
++                    m_cfg.layers[UL], m_cfg.la == 0 ? "fixed" : m_cfg.la == 1 ? "cqi" : "olla", m_cfg.blerTarget,
++                    m_cfg.cqiPeriodSlots, m_cfg.cqiDelaySlots, m_cfg.srPeriodSlots, m_cfg.k2Slots, m_cfg.cgPeriodSlots,
++                    m_cfg.cgType, m_cfg.cgSrMask ? 1 : 0, m_cfg.cells, static_cast<unsigned long long>(m_slotsByType[0]),
++                    static_cast<unsigned long long>(m_slotsByType[1]), static_cast<unsigned long long>(m_slotsByType[2]));
++        // packets waiting and transport blocks waiting for a retransmission, by serving cell of their UE
++        auto cellOf = [this](int ueId) {
++            auto it = m_ues.find(ueId);
++            int c = it == m_ues.end() ? 0 : it->second.channel.config().cell;
++            return static_cast<size_t>(std::clamp(c, 0, static_cast<int>(m_cells.size()) - 1));
++        };
++        for (int d = 0; d < 2; d++)
++        {
++            std::vector<size_t> queued(m_cells.size(), 0), harq(m_cells.size(), 0);
++            for (auto &[key, f] : m_flows[d])
++                queued[cellOf(f->ueId)] += f->pkts.size();
++            for (auto &tb : m_harq[d])
++                if (tb.flow)
++                    harq[cellOf(tb.flow->ueId)]++;
++            for (size_t c = 0; c < m_cells.size(); c++)
++            {
++                const CellState &cs = m_cells[c];
++                AppendStats(out, "cell dir=%s id=%zu prb=%d util_pct=%.1f queued=%zu harq_pending=%zu\n",
++                            d == DL ? "DL" : "UL", c, m_nPrb,
++                            cs.prbAvail[d] ? 100.0 * static_cast<double>(cs.prbUsed[d]) / static_cast<double>(cs.prbAvail[d])
++                                           : 0.0,
++                            queued[c], harq[c]);
++            }
++        }
++        for (auto &[id, u] : m_ues)
++        {
++            auto avg = [](double sum, uint64_t n) { return n ? sum / static_cast<double>(n) : 0.0; };
++            AppendStats(out,
++                        "ue id=%d ip=%s cell=%d sinr_dl_db=%.1f sinr_ul_db=%.1f sinr_dl_avg_db=%.1f sinr_ul_avg_db=%.1f "
++                        "cqi=%d mcs_dl=%d mcs_ul=%d mcs_dl_avg=%.1f mcs_ul_avg=%.1f bler1_dl_pct=%.1f bler1_ul_pct=%.1f "
++                        "olla_dl_db=%.1f olla_ul_db=%.1f prb_dl=%llu prb_ul=%llu ul_access_ms=%.2f ul_queued=%zu\n",
++                        id, u.ip.empty() ? "-" : u.ip.c_str(), u.channel.config().cell, u.sinrDb[DL], u.sinrDb[UL],
++                        avg(u.sinrSum[DL], u.sinrN[DL]), avg(u.sinrSum[UL], u.sinrN[UL]), u.cqi, u.mcs[DL], u.mcs[UL],
++                        avg(static_cast<double>(u.mcsSum[DL]), u.mcsN[DL]), avg(static_cast<double>(u.mcsSum[UL]), u.mcsN[UL]),
++                        100.0 * avg(static_cast<double>(u.firstNack[DL]), u.firstTx[DL]),
++                        100.0 * avg(static_cast<double>(u.firstNack[UL]), u.firstTx[UL]), u.ollaDb[DL], u.ollaDb[UL],
++                        static_cast<unsigned long long>(u.prbUsed[DL]), static_cast<unsigned long long>(u.prbUsed[UL]),
++                        avg(u.accessSumMs, u.accessN), u.ulQueued);
++        }
++    }
++    else
++        for (int d = 0; d < 2; d++)
++        {
++            double capTotal = m_capBytes[d] * static_cast<double>(m_slotsSinceLoad);
++            size_t harqPending = m_harq[d].size();
++            AppendStats(out, "cell dir=%s kbps=%.0f util_pct=%.1f queued=%zu harq_pending=%zu\n", d == DL ? "DL" : "UL",
++                        m_cfg.rateKbps[d], capTotal > 0 ? 100.0 * static_cast<double>(m_usedBytes[d]) / capTotal : 0.0,
++                        m_queued[d], harqPending);
++        }
++    AppendStats(out, "ulqfi ue=%llu reflective=%llu default=%llu mismatch=%llu remapped=%llu\n",
++                static_cast<unsigned long long>(ulQfiUe.load()),
++                static_cast<unsigned long long>(ulQfiReflective.load()),
++                static_cast<unsigned long long>(ulQfiDefault.load()),
++                static_cast<unsigned long long>(ulQfiMismatch.load()),
++                static_cast<unsigned long long>(ulQfiRemapped.load()));
++
++    std::map<int, Stats> by5qi[2] = {m_retired[0], m_retired[1]};
++    for (int d = 0; d < 2; d++)
++    {
++        for (auto &fl : m_flows[d])
++        {
++            const Flow &f = *fl.second;
++            by5qi[d][f.fiveQi].add(f.st);
++            char prefix[384];
++            auto pit = m_params.find(f.key);
++            auto ait = m_adm.find(f.key);
++            const char *adm = m_cfg.gbrAdmitKbps <= 0 || ait == m_adm.end() ? ""
++                              : ait->second.admitted ? " gbr=admitted"
++                              : ait->second.preempted ? " gbr=preempted" : " gbr=waiting";
++            snprintf(prefix, sizeof(prefix),
++                     "flow dir=%s ue=%d psi=%d qfi=%d 5qi=%d prio=%d res=%s gfbr_kbps=%llu mfbr_kbps=%llu arp=%d%s%s "
++                     "queue=%zu%s%s",
++                     d == DL ? "DL" : "UL", f.ueId, f.psi, f.qfi, f.fiveQi, f.prio, ResName(f.resType),
++                     static_cast<unsigned long long>(f.gfbrBps / 1000), static_cast<unsigned long long>(f.mfbrBps / 1000),
++                     pit != m_params.end() ? pit->second.arpLevel : 0,
++                     pit != m_params.end() && pit->second.arpPci ? " pci=1" : "",
++                     pit != m_params.end() && pit->second.arpPvi ? " pvi=1" : "", f.pkts.size(),
++                     f.stale ? " released=1" : "", adm);
++            AppendCounters(out, prefix, this, f.st.enqPkts, f.st.txPkts, f.st.txBytes, f.st.dropQfull, f.st.dropPdb,
++                           f.st.dropRemoved, f.st.lostPkts, f.st.harqTx, f.st.harqRetx, f.st.harqFail,
++                           f.st.delaySumMs, f.st.delayMaxMs);
++        }
++    }
++    for (int d = 0; d < 2; d++)
++    {
++        for (auto &[fiveQi, s] : by5qi[d])
++        {
++            auto ch = StandardFiveQi(fiveQi);
++            char prefix[160];
++            snprintf(prefix, sizeof(prefix), "5qi dir=%s 5qi=%d prio=%d res=%s", d == DL ? "DL" : "UL", fiveQi,
++                     ch.priorityLevel, ResName(ch.resourceType));
++            AppendCounters(out, prefix, this, s.enqPkts, s.txPkts, s.txBytes, s.dropQfull, s.dropPdb, s.dropRemoved,
++                           s.lostPkts, s.harqTx, s.harqRetx, s.harqFail, s.delaySumMs, s.delayMaxMs);
++        }
++    }
++
++    std::string tmp = m_cfg.statsFile + ".tmp";
++    {
++        std::ofstream f(tmp, std::ios::trunc);
++        if (!f)
++            return;
++        f << out.str();
++    }
++    std::rename(tmp.c_str(), m_cfg.statsFile.c_str());
++}
++
++} // namespace nr::gnb
+diff --git a/src/gnb/gtp/radio_sched.hpp b/src/gnb/gtp/radio_sched.hpp
+new file mode 100644
+index 0000000..8971b9c
+--- /dev/null
++++ b/src/gnb/gtp/radio_sched.hpp
+@@ -0,0 +1,369 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: emulated MAC scheduler of the simulated cell.
++//
++// The UERANSIM radio link (RLS over UDP) has neither capacity nor queues: every packet
++// arrives at once. This scheduler, in the gNB, gives the cell a capacity per direction and
++// serves the user packets in slots (default 1 ms) like a MAC scheduler: queues per QoS flow
++// (UE, PSI, QFI), order by Priority Level of the 5QI (TS 23.501 table 5.7.4-1), guaranteed
++// GFBR and MFBR as a ceiling for the GBR flows, segmentation of the packets over the slots,
++// HARQ with BLER, retransmissions after an RTT and residual loss, optional Packet Delay Budget discard.
++// Downlink: before sending to the UE over RLS; uplink: before sending GTP-U to the UPF.
++// The radio control messages (RLS heartbeats, RRC/NAS) do not go through the scheduler.
++//
++// Runtime configuration in the file /etc/ueransim/radio-sched.conf (or $UERANSIM_RADIO_SCHED_CONF),
++// key=value lines, reread when it changes (scripts/radio-qos.sh); without the file, or with
++// mode=off, the packet path is the original one. Statistics in the file stats_file.
++//
++// Two models of the cell:
++//  - phy=ideal (default): a capacity in kbit/s per direction, HARQ with a fixed BLER;
++//  - phy=nr: the NR physical layer of radio_phy.hpp. Slots of the numerology (scs_khz), resource
++//    blocks of the bandwidth (bw_mhz), FDD or TDD with a pattern of D, S and U slots; for each UE a
++//    channel (mean SINR, shadowing, Rayleigh fading, interference of the other cells), the CQI it
++//    reports every cqi_period slots, seen by the gNB cqi_delay slots later, link adaptation with
++//    outer loop (OLLA) towards bler_target, transport block size of TS 38.214 for the resource blocks
++//    granted, BLER from the SINR at the transmission, HARQ with chase combining. Uplink access: the
++//    data that reaches an empty UE buffer waits for the next scheduling request occasion (sr_period)
++//    and the grant k2 slots later; with data already queued the buffer status report brings the grant
++//    k2 slots later; the 5QIs of cg_5qi use a configured grant every cg_period slots instead (cg_type 1
++//    with a fixed offset, cg_type 2 activated at each talk spurt and aligned to its frames; with cg_sr_mask
++//    0 the UE may still ask for a grant, whichever comes first). Several
++//    cells of the gNB (cells), each with its resource blocks and its UEs, interfere in proportion to
++//    their load. Channel of all the UEs with ue.default.<key>, of one UE with ue.<radio IP>.<key>.
++//
++
++#pragma once
++
++#include <atomic>
++#include <condition_variable>
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <random>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include <gnb/gtp/radio_phy.hpp>
++#include <gnb/types.hpp>
++#include <utils/logger.hpp>
++#include <utils/network.hpp>
++#include <utils/octet_string.hpp>
++
++struct ASN_NGAP_QosFlowLevelQosParameters;
++
++namespace nr::gnb
++{
++
++// Standardized characteristics of a 5QI (TS 23.501 table 5.7.4-1)
++struct FiveQiCharacteristics
++{
++    int resourceType; // 0 non-GBR, 1 GBR, 2 delay-critical GBR
++    int priorityLevel;
++    int pdbMs;
++};
++FiveQiCharacteristics StandardFiveQi(int fiveQi);
++
++// QoS parameters of a flow from the NGAP QoS Flow Level QoS Parameters
++FlowQosParams ExtractFlowQos(const ASN_NGAP_QosFlowLevelQosParameters *params);
++
++enum class SchedMode
++{
++    OFF,
++    FIFO,
++    BANDS,
++    PRIO,
++    GBR,
++};
++
++struct SchedConfig
++{
++    SchedMode mode = SchedMode::OFF;
++    int slotUs = 1000;
++    double rateKbps[2] = {2000, 2000}; // [0] downlink, [1] uplink
++    int queuePkts = 100;
++    bool pdbDiscard = false;
++    double bler = 0;
++    double blerRetx = -1; // < 0: same as bler
++    int harqRttSlots = 8;
++    int harqMaxRetx = 3;
++    bool inOrder = true;
++    int l2Overhead = 6;
++    double gbrCapKbps = 0; // 0: signalled GFBR
++    double gbrAdmitKbps = 0; // GFBR the GBR flows of a cell may reserve per direction; 0: no admission control
++    bool ulQfiFromUe = true;
++    std::string statsFile = "/tmp/radio-sched.stats";
++    int statsMs = 1000;
++
++    // phy=nr: NR physical layer model (radio_phy.hpp)
++    bool phyNr = false;
++    int scsKhz = 30;
++    int bwMhz = 20;
++    bool tdd = true;
++    std::string tddPattern = "DDDSU";
++    int specialDlSymbols = 10; // symbols of an S slot used for the downlink (the uplink ones carry no data)
++    int pdcchSymbols = 2;
++    int dmrsRe = 12; // resource elements per block taken by the DMRS
++    bool qam256 = false;
++    int layers[2] = {1, 1};
++    int la = 2; // link adaptation: 0 fixed MCS, 1 from the CQI, 2 CQI + outer loop (OLLA)
++    int mcsFixed[2] = {9, 9};
++    double blerTarget = 0.1;
++    double ollaStepDb = 0.5;
++    int cqiPeriodSlots = 10;
++    int cqiDelaySlots = 4;
++    int srPeriodSlots = 10;
++    int k2Slots = 2;
++    int cgPeriodSlots = 0; // 0: no configured grant
++    std::vector<int> cg5qi;
++    int cgType = 1;        // 1: configured by RRC, fixed offset; 2: activated at each talk spurt, aligned to it
++    bool cgSrMask = true;  // logicalChannelSR-Mask (TS 38.331): no SR for the flows on the configured grant
++    int cells = 1;
++    phy::ChannelConfig ueDefault{};
++    std::map<std::string, phy::ChannelConfig> ueChannel; // radio IP of the UE -> its channel
++};
++
++class RadioScheduler
++{
++  public:
++    using DlSink = std::function<void(int ueId, int psi, OctetString &&pdu, int tos)>;
++    using UlSink = std::function<void(const InetAddress &to, const OctetString &gtpPdu, int tos)>;
++
++    static constexpr int DL = 0;
++    static constexpr int UL = 1;
++
++  private:
++    struct Stats
++    {
++        uint64_t enqPkts{}, enqBytes{}, txPkts{}, txBytes{};
++        uint64_t dropQfull{}, dropPdb{}, dropRemoved{}, lostPkts{};
++        uint64_t harqTx{}, harqRetx{}, harqFail{};
++        double delaySumMs{}, delayMaxMs{};
++
++        void add(const Stats &o);
++    };
++
++    struct Pkt
++    {
++        OctetString data;
++        InetAddress to;
++        int ueId{}, psi{}, qfi{}, tos{};
++        uint32_t size{}, left{};
++        int pendingTb{};
++        bool lost{}, done{};
++        int64_t enqNs{};
++        uint64_t eligibleSlot{}; // phy=nr uplink: first slot the gNB can grant it (SR/BSR/configured grant)
++    };
++
++    struct Flow
++    {
++        uint64_t key{};
++        int dir{}, ueId{}, psi{}, qfi{}, tos{};
++        int fiveQi{9}, prio{90}, resType{0}, pdbMs{300}, band{2};
++        double gbrRate{}, mbrRate{}; // bytes per slot, 0 = none
++        double gbrCredit{}, mbrCredit{};
++        uint64_t gfbrBps{}, mfbrBps{};
++        std::deque<Pkt *> pkts;
++        size_t firstUnsched{}; // pkts[0..firstUnsched) are entirely in TBs
++        bool stale{};
++        int remapQfi{}; // released flow: default QFI for the uplink packets still queued
++        bool degraded{}; // GBR flow not admitted (pre-empted or no room): scheduled as best effort
++        Stats st;
++    };
++
++    struct Tb
++    {
++        Flow *flow{};
++        std::vector<Pkt *> pkts;
++        uint32_t bytes{};
++        int tx{};
++        uint64_t dueSlot{};
++        // phy=nr: resource blocks, MCS, accumulated SINR of the transmissions (chase combining)
++        int prbs{}, mcs{};
++        double sinrLinSum{};
++    };
++
++    // phy=nr: state of a UE (channel, reported CQI, link adaptation, uplink buffer)
++    struct UeState
++    {
++        std::string ip;
++        phy::Channel channel;
++        bool configured{};
++        double sinrDb[2]{};       // instantaneous SINR of the current slot
++        double reportedDb[2]{};   // SINR estimate of the gNB (DL: from the CQI, UL: measured)
++        int cqi{};                // last CQI reported
++        uint64_t pendingAt[2]{};  // slot from which the report being sent is known to the gNB
++        double pendingDb[2]{};
++        int pendingCqi{};
++        double ollaDb[2]{};
++        int mcs[2]{};
++        size_t ulQueued{};        // uplink packets of the UE still in the scheduler (its buffer)
++        uint64_t ulNextGrant{};   // slot of the grant the UE is waiting for (scheduling request)
++        bool cgActive{};          // configured grant type 2 activated (talk spurt in progress)
++        uint64_t cgOffset{}, cgLastData{};
++        // statistics
++        double sinrSum[2]{};
++        uint64_t sinrN[2]{}, firstTx[2]{}, firstNack[2]{}, prbUsed[2]{}, mcsSum[2]{}, mcsN[2]{};
++        double accessSumMs{};
++        uint64_t accessN{};
++    };
++
++    struct CellState
++    {
++        uint64_t prbAvail[2]{}, prbUsed[2]{};
++        double load[2]{};       // resource blocks used in the last slot of the direction (0..1)
++        int slotUsed[2]{};
++    };
++
++    struct Cmd
++    {
++        enum Type
++        {
++            ENQUEUE,
++            FLOW_UPDATE,
++            FLOW_REMOVE,
++            SESSION_REMOVE,
++            UE_REMOVE,
++        } type;
++        int dir{}, ueId{}, psi{}, qfi{}, tos{};
++        size_t radioBytes{};
++        OctetString data;
++        InetAddress to;
++        FlowQosParams qos{};
++        int64_t tNs{};
++
++        explicit Cmd(Type t) : type(t)
++        {
++        }
++    };
++
++    Logger *m_logger;
++    DlSink m_dlSink;
++    UlSink m_ulSink;
++    std::string m_confPath;
++
++    std::thread m_thread;
++    std::atomic<bool> m_stop{false};
++    std::atomic<bool> m_active{false};
++    std::atomic<bool> m_ulQfiFromUe{true};
++
++    std::mutex m_inboxMutex;
++    std::vector<Cmd> m_inbox;
++
++    // state of the scheduler thread
++    SchedConfig m_cfg{};
++    std::string m_confText{};
++    int64_t m_confMtimeNs{-1};
++    std::map<uint64_t, FlowQosParams> m_params;
++    // admission control of the GBR flows (gbr_admission_kbps), per QoS flow
++    struct Admission
++    {
++        bool admitted{};
++        bool preempted{}; // not admitted because a flow with a higher ARP priority took its resources
++    };
++    std::map<uint64_t, Admission> m_adm;
++    uint64_t m_admPreempted{}, m_admRejected{};
++    std::map<uint64_t, std::unique_ptr<Flow>> m_flows[2];
++    std::map<int, Stats> m_retired[2]; // statistics of the closed flows, per 5QI
++    std::deque<Tb> m_harq[2];
++    size_t m_queued[2]{};
++    double m_frac[2]{};
++    uint64_t m_slot{}, m_slotsSinceLoad{}, m_overruns{};
++    uint64_t m_usedBytes[2]{};
++    double m_capBytes[2]{};
++    // phy=nr
++    int m_nPrb{};
++    std::map<int, UeState> m_ues;
++    std::vector<CellState> m_cells;
++    uint64_t m_slotsByType[3]{}; // D, S, U
++    int64_t m_loadedNs{};
++    int64_t m_lastStatsNs{};
++    std::mt19937_64 m_rng;
++
++  public:
++    std::atomic<uint64_t> ulQfiUe{0}, ulQfiReflective{0}, ulQfiDefault{0}, ulQfiMismatch{0};
++    // uplink packets queued when their flow was released, sent with the default QFI
++    std::atomic<uint64_t> ulQfiRemapped{0};
++
++  public:
++    RadioScheduler(Logger *logger, DlSink dlSink, UlSink ulSink);
++    ~RadioScheduler();
++
++    void start();
++    void stop();
++
++    [[nodiscard]] bool active() const
++    {
++        return m_active.load(std::memory_order_relaxed);
++    }
++    [[nodiscard]] bool ulQfiFromUe() const
++    {
++        return m_ulQfiFromUe.load(std::memory_order_relaxed);
++    }
++
++    // radio IP of a UE, from the RLS task of the gNB (channel configuration ue.<IP>.<key>)
++    static void RegisterUe(int ueId, const std::string &ip);
++
++    void enqueueDl(int ueId, int psi, int qfi, int tos, OctetString &&ipPacket);
++    void enqueueUl(int ueId, int psi, int qfi, int tos, const InetAddress &to, OctetString &&gtpPdu, size_t ipLength);
++    void flowUpdate(int ueId, int psi, int qfi, const FlowQosParams &qos);
++    // defaultQfi: default flow of the session, on which the uplink packets still queued leave
++    void flowRemove(int ueId, int psi, int qfi, int defaultQfi);
++    void sessionRemove(int ueId, int psi);
++    void ueRemove(int ueId);
++
++  private:
++    void post(Cmd &&cmd);
++    void run();
++    bool reloadConfig(bool force);
++    void applyParams(Flow &f);
++    [[nodiscard]] static bool isGbr(const FlowQosParams &q);
++    int cellOfUe(int ueId);
++    bool admit(uint64_t key, bool allowPreemption);
++    void readmit();
++    void rebuildAdmission();
++    void reapply(uint64_t key);
++    void drainInbox(bool bypass);
++    void handleEnqueue(Cmd &c);
++    void removeFlows(const std::function<bool(const Flow &)> &match, bool dropQueued);
++    void runSlot(int dir);
++    void runSlotPhy(int dir);
++    void scheduleFlows(int dir, std::vector<Flow *> &list, const std::function<uint32_t(const Flow &)> &room,
++                       const std::function<bool()> &exhausted);
++    uint32_t grant(Flow &f, uint32_t maxBytes, int dir);
++    // phy=nr helpers
++    char slotType(uint64_t slot) const;
++    int dataSymbols(int dir, char type) const;
++    int rePerPrb(int dir, char type) const;
++    UeState &ue(int ueId);
++    void updateChannels();
++    uint32_t tbBytes(int prbs, int mcs, int dir, char type) const;
++    int prbsFor(uint32_t bytes, int mcs, int dir, char type, int maxPrbs) const;
++    uint64_t ulEligibleSlot(int ueId, const Flow &f, bool bufferEmpty);
++    void transmit(Tb &&tb, int dir);
++    void deliver(Flow &f);
++    void finishPacket(Flow &f, Pkt *p);
++    void emit(Pkt *p, Flow &f);
++    void flushAll(bool send);
++    void pdbDiscard(Flow &f, int64_t nowNs);
++    void writeStats(int64_t nowNs);
++    void collectStale();
++    [[nodiscard]] bool backlogged(const Flow &f) const
++    {
++        return f.firstUnsched < f.pkts.size() && f.pkts[f.firstUnsched]->eligibleSlot <= m_slot;
++    }
++
++    // phy=nr: resource blocks still free in the cell of the current slot, per direction
++    std::vector<int> m_prbLeft[2];
++    char m_curType{'D'};
++};
++
++} // namespace nr::gnb
+diff --git a/src/gnb/gtp/task.cpp b/src/gnb/gtp/task.cpp
+index f8c0e71..72443fe 100644
+--- a/src/gnb/gtp/task.cpp
++++ b/src/gnb/gtp/task.cpp
+@@ -41,11 +41,35 @@ void GtpTask::onStart()
+     catch (const LibError &e)
+     {
+         m_logger->err("GTP/UDP task could not be created. %s", e.what());
++        return;
+     }
++
++    // 5G-MCPTT: scheduler of the simulated cell. It delivers the downlink packets to the RLS task
++    // and the uplink ones (already in GTP-U) to the UPF; with mode=off (default) it does nothing.
++    auto *base = m_base;
++    auto *udp = m_udpServer;
++    m_schedLogger = m_base->logBase->makeUniqueLogger("sched");
++    m_sched = std::make_unique<RadioScheduler>(
++        m_schedLogger.get(),
++        [base](int ueId, int psi, OctetString &&pdu, int tos) {
++            auto w = std::make_unique<NmGnbGtpToRls>(NmGnbGtpToRls::DATA_PDU_DELIVERY);
++            w->ueId = ueId;
++            w->psi = psi;
++            w->pdu = std::move(pdu);
++            w->tos = tos;
++            base->rlsTask->push(std::move(w));
++        },
++        [udp](const InetAddress &to, const OctetString &gtpPdu, int tos) { udp->send(to, gtpPdu, tos); });
++    m_sched->start();
+ }
+ 
+ void GtpTask::onQuit()
+ {
++    // the scheduler uses the GTP-U socket: it must be stopped first
++    if (m_sched)
++        m_sched->stop();
++    m_sched.reset();
++
+     m_udpServer->quit();
+     delete m_udpServer;
+ 
+@@ -81,7 +105,7 @@ void GtpTask::onLoop()
+             break;
+         }
+         case NmGnbNgapToGtp::QOS_FLOW_UPDATE: {
+-            handleQosFlowUpdate(w.ueId, w.psi, w.qfi, w.fiveQi, w.release);
++            handleQosFlowUpdate(w);
+             break;
+         }
+         }
+@@ -92,7 +116,7 @@ void GtpTask::onLoop()
+         switch (w.present)
+         {
+         case NmGnbRlsToGtp::DATA_PDU_DELIVERY: {
+-            handleUplinkData(w.ueId, w.psi, std::move(w.pdu));
++            handleUplinkData(w.ueId, w.psi, w.qfi, std::move(w.pdu));
+             break;
+         }
+         }
+@@ -142,6 +166,9 @@ void GtpTask::handleSessionCreate(PduSessionResource *session)
+             auto &ch = item->qosFlowLevelQosParameters.qosCharacteristics;
+             if (ch.present == ASN_NGAP_QosCharacteristics_PR_nonDynamic5QI && ch.choice.nonDynamic5QI)
+                 flows[static_cast<int>(item->qosFlowIdentifier)] = static_cast<int>(ch.choice.nonDynamic5QI->fiveQI);
++            if (m_sched)
++                m_sched->flowUpdate(session->ueId, session->psi, static_cast<int>(item->qosFlowIdentifier),
++                                    ExtractFlowQos(&item->qosFlowLevelQosParameters));
+         }
+     }
+ 
+@@ -170,6 +197,8 @@ void GtpTask::handleSessionRelease(int ueId, int psi)
+         m_pduSessions.erase(sessionInd);
+         m_flow5qi.erase(sessionInd);
+         forgetReflectiveQfi(sessionInd, -1);
++        if (m_sched)
++            m_sched->sessionRemove(ueId, psi);
+ 
+         // And remove from the tree
+         m_sessionTree.remove(sessionInd, teid);
+@@ -198,6 +227,9 @@ void GtpTask::handleUeContextDelete(int ueId)
+         m_sessionTree.remove(session, teid);
+     }
+ 
++    if (m_sched)
++        m_sched->ueRemove(ueId);
++
+     // Remove all user information from rate limiter
+     m_rateLimiter->updateUeUplinkLimit(ueId, 0);
+     m_rateLimiter->updateUeDownlinkLimit(ueId, 0);
+@@ -269,17 +301,28 @@ int GtpTask::tosOf(uint64_t sessionInd, int qfi)
+     return DscpOf5qi(f->second) << 2;
+ }
+ 
+-void GtpTask::handleQosFlowUpdate(int ueId, int psi, int qfi, int fiveQi, bool release)
++void GtpTask::handleQosFlowUpdate(const NmGnbNgapToGtp &msg)
+ {
+-    uint64_t sessionInd = MakeSessionResInd(ueId, psi);
+-    if (release)
++    uint64_t sessionInd = MakeSessionResInd(msg.ueId, msg.psi);
++    if (msg.release)
+     {
+-        m_flow5qi[sessionInd].erase(qfi);
+-        forgetReflectiveQfi(sessionInd, qfi);
++        m_flow5qi[sessionInd].erase(msg.qfi);
++        forgetReflectiveQfi(sessionInd, msg.qfi);
++        m_qfiMismatchLogged.erase((sessionInd << 8) | static_cast<uint64_t>(msg.qfi & 0xFF));
++        if (m_sched)
++        {
++            int defaultQfi = 0;
++            auto ps = m_pduSessions.find(sessionInd);
++            if (ps != m_pduSessions.end() && ps->second->qosFlows && ps->second->qosFlows->list.count > 0)
++                defaultQfi = static_cast<int>(ps->second->qosFlows->list.array[0]->qosFlowIdentifier);
++            m_sched->flowRemove(msg.ueId, msg.psi, msg.qfi, defaultQfi);
++        }
+         return;
+     }
+-    if (fiveQi >= 0)
+-        m_flow5qi[sessionInd][qfi] = fiveQi;
++    if (msg.fiveQi >= 0)
++        m_flow5qi[sessionInd][msg.qfi] = msg.fiveQi;
++    if (m_sched && msg.qos.fiveQi >= 0)
++        m_sched->flowUpdate(msg.ueId, msg.psi, msg.qfi, msg.qos);
+ }
+ 
+ /*
+@@ -315,7 +358,7 @@ static bool MakeFlowKey(uint64_t sessionInd, const uint8_t *data, size_t len, bo
+     return true;
+ }
+ 
+-void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
++void GtpTask::handleUplinkData(int ueId, int psi, int ueQfi, OctetString &&pdu)
+ {
+     const uint8_t *data = pdu.data();
+ 
+@@ -341,19 +384,60 @@ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+         gtp.teid = pduSession->upTunnel.teid;
+ 
+         auto ul = std::make_unique<gtp::UlPduSessionInformation>();
+-        // Default QFI: first flow of the session; 5G-MCPTT: QFI learnt from the downlink if present
+-        ul->qfi = static_cast<int>(pduSession->qosFlows->list.array[0]->qosFlowIdentifier);
++        /* 5G-MCPTT: uplink QFI. In 5G the UE chooses it with the QoS rules and carries it
++         * over the radio link (SDAP header): here it arrives in the RLS payload field. The QFI
++         * of the UE is used if it is a flow of the session; otherwise (UE without rules, or flow
++         * just released) the QFI learnt from the downlink (reflective mapping), finally that of
++         * the default flow. With ul_qfi=reflective in the scheduler file only the reflective
++         * mapping of the previous version is used. */
++        int defaultQfi = static_cast<int>(pduSession->qosFlows->list.array[0]->qosFlowIdentifier);
++        int reflectiveQfi = 0;
+         {
+             std::string key;
+             if (MakeFlowKey(sessionInd, gtp.payload.data(), gtp.payload.length(), false, key))
+             {
+                 auto it = m_reflectiveQfi.find(key);
+                 if (it != m_reflectiveQfi.end())
+-                    ul->qfi = it->second;
++                    reflectiveQfi = it->second;
++            }
++        }
++        auto knownQfi = [this, sessionInd](int qfi) {
++            auto s = m_flow5qi.find(sessionInd);
++            return qfi > 0 && s != m_flow5qi.end() && s->second.count(qfi) > 0;
++        };
++        bool fromUe = m_sched == nullptr || m_sched->ulQfiFromUe();
++        if (fromUe && knownQfi(ueQfi))
++        {
++            ul->qfi = ueQfi;
++            if (m_sched)
++                m_sched->ulQfiUe++;
++            int expected = reflectiveQfi ? reflectiveQfi : defaultQfi;
++            if (ueQfi != expected)
++            {
++                if (m_sched)
++                    m_sched->ulQfiMismatch++;
++                uint64_t mk = (sessionInd << 8) | static_cast<uint64_t>(ueQfi & 0xFF);
++                if (m_qfiMismatchLogged.insert(mk).second)
++                    m_logger->info("UE[%d] PSI[%d] uplink QFI[%d] from the UE QoS rules (reflective mapping: QFI[%d])",
++                                   ueId, psi, ueQfi, expected);
+             }
+         }
++        else if (reflectiveQfi)
++        {
++            ul->qfi = reflectiveQfi;
++            if (m_sched)
++                m_sched->ulQfiReflective++;
++        }
++        else
++        {
++            ul->qfi = defaultQfi;
++            if (m_sched)
++                m_sched->ulQfiDefault++;
++        }
+ 
+         int tos = tosOf(sessionInd, ul->qfi);
++        int ulQfi = ul->qfi;
++        size_t ipLength = static_cast<size_t>(gtp.payload.length());
+         auto cont = std::make_unique<gtp::PduSessionContainerExtHeader>();
+         cont->pduSessionInformation = std::move(ul);
+         gtp.extHeaders.push_back(std::move(cont));
+@@ -361,6 +445,9 @@ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+         OctetString gtpPdu;
+         if (!gtp::EncodeGtpMessage(gtp, gtpPdu))
+             m_logger->err("Uplink data failure, GTP encoding failed");
++        else if (m_sched && m_sched->active())
++            m_sched->enqueueUl(ueId, psi, ulQfi, tos, InetAddress(pduSession->upTunnel.address, cons::GtpPort),
++                               std::move(gtpPdu), ipLength);
+         else
+             m_udpServer->send(InetAddress(pduSession->upTunnel.address, cons::GtpPort), gtpPdu, tos);
+     }
+@@ -386,8 +473,10 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+ 
+     // 5G-MCPTT: store the QFI of the non-default downlink flows for the uplink
+     int dlTos = 0;
++    int dlQfi = 0;
+     if (m_pduSessions.count(sessionInd))
+     {
++        dlQfi = static_cast<int>(m_pduSessions[sessionInd]->qosFlows->list.array[0]->qosFlowIdentifier);
+         for (auto &ext : gtp->extHeaders)
+         {
+             if (!ext || ext->type != gtp::ExtHeaderType::PduSessionContainerExtHeader)
+@@ -398,6 +487,7 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+                 continue;
+             int qfi = reinterpret_cast<gtp::DlPduSessionInformation *>(cont->pduSessionInformation.get())->qfi;
+             dlTos = tosOf(sessionInd, qfi);
++            dlQfi = qfi;
+             int defaultQfi =
+                 static_cast<int>(m_pduSessions[sessionInd]->qosFlows->list.array[0]->qosFlowIdentifier);
+             std::string key;
+@@ -419,6 +509,11 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+ 
+     if (m_rateLimiter->allowDownlinkPacket(sessionInd, gtp->payload.length()))
+     {
++        if (m_sched && m_sched->active())
++        {
++            m_sched->enqueueDl(GetUeId(sessionInd), GetPsi(sessionInd), dlQfi, dlTos, std::move(gtp->payload));
++            return;
++        }
+         auto w = std::make_unique<NmGnbGtpToRls>(NmGnbGtpToRls::DATA_PDU_DELIVERY);
+         w->ueId = GetUeId(sessionInd);
+         w->psi = GetPsi(sessionInd);
+diff --git a/src/gnb/gtp/task.hpp b/src/gnb/gtp/task.hpp
+index 41ce8e1..0e4443f 100644
+--- a/src/gnb/gtp/task.hpp
++++ b/src/gnb/gtp/task.hpp
+@@ -8,12 +8,14 @@
+ 
+ #pragma once
+ 
++#include "radio_sched.hpp"
+ #include "utils.hpp"
+ 
+ #include <memory>
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <vector>
+ 
+ #include <gnb/nts.hpp>
+@@ -40,6 +42,11 @@ class GtpTask : public NtsTask
+     // 5G-MCPTT: 5QI of each QFI per session (initial flows and flows added with the Modify),
+     // to mark the packets with the DSCP of the flow (per-5QI scheduling on the simulated radio)
+     std::unordered_map<uint64_t, std::unordered_map<int, int>> m_flow5qi;
++    // 5G-MCPTT: emulated MAC scheduler of the cell (radio_sched.hpp) and its own logger
++    std::unique_ptr<Logger> m_schedLogger;
++    std::unique_ptr<RadioScheduler> m_sched;
++    // 5G-MCPTT: (session, QFI) pairs for which a UE QFI differing from the reflective one was logged
++    std::unordered_set<uint64_t> m_qfiMismatchLogged;
+ 
+     friend class GnbCmdHandler;
+ 
+@@ -58,8 +65,8 @@ class GtpTask : public NtsTask
+     void handleSessionCreate(PduSessionResource *session);
+     void handleSessionRelease(int ueId, int psi);
+     void handleUeContextDelete(int ueId);
+-    void handleUplinkData(int ueId, int psi, OctetString &&data);
+-    void handleQosFlowUpdate(int ueId, int psi, int qfi, int fiveQi, bool release);
++    void handleUplinkData(int ueId, int psi, int ueQfi, OctetString &&data);
++    void handleQosFlowUpdate(const NmGnbNgapToGtp &msg);
+     int tosOf(uint64_t sessionInd, int qfi);
+     void forgetReflectiveQfi(uint64_t sessionInd, int qfi);
+ 
+diff --git a/src/gnb/ngap/session.cpp b/src/gnb/ngap/session.cpp
+index b61bafb..914954b 100644
+--- a/src/gnb/ngap/session.cpp
++++ b/src/gnb/ngap/session.cpp
+@@ -380,6 +380,10 @@ void NgapTask::receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessio
+                         if (params && params->qosCharacteristics.present == ASN_NGAP_QosCharacteristics_PR_nonDynamic5QI &&
+                             params->qosCharacteristics.choice.nonDynamic5QI)
+                             fiveQi = params->qosCharacteristics.choice.nonDynamic5QI->fiveQI;
++                        // 5G-MCPTT: priority, GFBR/MFBR and ARP of the flow for the cell scheduler
++                        FlowQosParams qos = ExtractFlowQos(params);
++                        if (fiveQi < 0 && qos.fiveQi > 0)
++                            fiveQi = qos.fiveQi;
+ 
+                         flowsLog += " QFI[" + std::to_string(qItem->qosFlowIdentifier) + "] 5QI[" +
+                                     (fiveQi >= 0 ? std::to_string(fiveQi) : std::string("?")) + "]";
+@@ -389,6 +393,7 @@ void NgapTask::receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessio
+                         upd->psi = psi;
+                         upd->qfi = static_cast<int>(qItem->qosFlowIdentifier);
+                         upd->fiveQi = static_cast<int>(fiveQi);
++                        upd->qos = qos;
+                         m_base->gtpTask->push(std::move(upd));
+                     }
+                 }
+diff --git a/src/gnb/nts.hpp b/src/gnb/nts.hpp
+index b52dbf8..8f40ad6 100644
+--- a/src/gnb/nts.hpp
++++ b/src/gnb/nts.hpp
+@@ -63,6 +63,7 @@ struct NmGnbRlsToGtp : NtsMessage
+     // DATA_PDU_DELIVERY
+     int ueId{};
+     int psi{};
++    int qfi{}; // 5G-MCPTT: QFI indicated by the UE (0 = absent)
+     OctetString pdu;
+ 
+     explicit NmGnbRlsToGtp(PR present) : NtsMessage(NtsMessageType::GNB_RLS_TO_GTP), present(present)
+@@ -130,6 +131,9 @@ struct NmGnbRlsToRls : NtsMessage
+     // DOWNLINK_DATA (5G-MCPTT: TOS of the packet)
+     int tos{-1};
+ 
++    // UPLINK_DATA (5G-MCPTT: QFI indicated by the UE, 0 = absent)
++    int qfi{};
++
+     // DOWNLINK_RRC
+     // UPLINK_RRC
+     rrc::RrcChannel rrcChannel{};
+@@ -233,6 +237,7 @@ struct NmGnbNgapToGtp : NtsMessage
+     int qfi{};
+     int fiveQi{-1};
+     bool release{};
++    FlowQosParams qos{}; // QoS parameters of the flow (priority, GFBR/MFBR, ARP) for the scheduler
+ 
+     // SESSION_CREATE
+     PduSessionResource *resource{};
+diff --git a/src/gnb/rls/ctl_task.cpp b/src/gnb/rls/ctl_task.cpp
+index 4ed4d9f..840d736 100644
+--- a/src/gnb/rls/ctl_task.cpp
++++ b/src/gnb/rls/ctl_task.cpp
+@@ -130,7 +130,9 @@ void RlsControlTask::handleRlsMessage(int ueId, rls::RlsMessage &msg)
+         {
+             auto w = std::make_unique<NmGnbRlsToRls>(NmGnbRlsToRls::UPLINK_DATA);
+             w->ueId = ueId;
+-            w->psi = static_cast<int>(m.payload);
++            // 5G-MCPTT: PSI in bits 0-7, QFI indicated by the UE in bits 8-13 (0 = absent)
++            w->psi = static_cast<int>(m.payload & 0xFF);
++            w->qfi = static_cast<int>((m.payload >> 8) & 0x3F);
+             w->data = std::move(m.pdu);
+             m_mainTask->push(std::move(w));
+         }
+diff --git a/src/gnb/rls/task.cpp b/src/gnb/rls/task.cpp
+index abb1758..e8c3d12 100644
+--- a/src/gnb/rls/task.cpp
++++ b/src/gnb/rls/task.cpp
+@@ -60,6 +60,7 @@ void GnbRlsTask::onLoop()
+             auto m = std::make_unique<NmGnbRlsToGtp>(NmGnbRlsToGtp::DATA_PDU_DELIVERY);
+             m->ueId = w.ueId;
+             m->psi = w.psi;
++            m->qfi = w.qfi;
+             m->pdu = std::move(w.data);
+             m_base->gtpTask->push(std::move(m));
+             break;
+diff --git a/src/gnb/rls/udp_task.cpp b/src/gnb/rls/udp_task.cpp
+index 8645986..c721161 100644
+--- a/src/gnb/rls/udp_task.cpp
++++ b/src/gnb/rls/udp_task.cpp
+@@ -8,11 +8,14 @@
+ 
+ #include "udp_task.hpp"
+ 
++#include <arpa/inet.h>
++
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
+ #include <set>
+ 
++#include <gnb/gtp/radio_sched.hpp>
+ #include <gnb/nts.hpp>
+ #include <utils/common.hpp>
+ #include <utils/constants.hpp>
+@@ -115,6 +118,15 @@ void RlsUdpTask::receiveRlsPdu(const InetAddress &addr, std::unique_ptr<rls::Rls
+             m_ueMap[ueId].address = addr;
+             m_ueMap[ueId].lastSeen = utils::CurrentTimeMillis();
+ 
++            // 5G-MCPTT: radio IP of the UE for the channel model of the radio scheduler (ue.<IP>.<key>)
++            char ip[INET6_ADDRSTRLEN] = "";
++            const sockaddr *sa = addr.getSockAddr();
++            if (sa->sa_family == AF_INET)
++                inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in *>(sa)->sin_addr, ip, sizeof(ip));
++            else if (sa->sa_family == AF_INET6)
++                inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6 *>(sa)->sin6_addr, ip, sizeof(ip));
++            RadioScheduler::RegisterUe(ueId, ip);
++
+             auto w = std::make_unique<NmGnbRlsToRls>(NmGnbRlsToRls::SIGNAL_DETECTED);
+             w->ueId = ueId;
+             m_ctlTask->push(std::move(w));
+diff --git a/src/gnb/types.hpp b/src/gnb/types.hpp
+index 3e7b396..f5c8045 100644
+--- a/src/gnb/types.hpp
++++ b/src/gnb/types.hpp
+@@ -250,6 +250,20 @@ struct GtpTunnel
+     OctetString address{};
+ };
+ 
++// 5G-MCPTT: QoS parameters of a flow (from the PDU Session Resource Setup/Modify), used by
++// the scheduler of the simulated radio (gnb/gtp/radio_sched.hpp). -1 = value from the 5QI table
++struct FlowQosParams
++{
++    int fiveQi{-1};
++    int priorityLevel{-1};
++    int pdbMs{-1};
++    int resourceType{-1}; // 0 non-GBR, 1 GBR, 2 delay-critical GBR
++    uint64_t gfbrDl{}, gfbrUl{}, mfbrDl{}, mfbrUl{}; // bit/s, 0 = absent
++    int arpLevel{};
++    bool arpPci{}; // ARP pre-emption capability: may trigger pre-emption
++    bool arpPvi{}; // ARP pre-emption vulnerability: pre-emptable
++};
++
+ struct PduSessionResource
+ {
+     const int ueId;
+diff --git a/src/ue/nas/sm/allocation.cpp b/src/ue/nas/sm/allocation.cpp
+index 97cb636..3989a8e 100644
+--- a/src/ue/nas/sm/allocation.cpp
++++ b/src/ue/nas/sm/allocation.cpp
+@@ -74,6 +74,7 @@ void NasSm::freeProcedureTransactionId(int pti)
+ void NasSm::freePduSessionId(int psi)
+ {
+     m_pduSessions[psi]->psState = EPsState::INACTIVE;
++    m_ulRules[psi].clear(); // 5G-MCPTT
+ }
+ 
+ } // namespace nr::ue
+\ No newline at end of file
+diff --git a/src/ue/nas/sm/establishment.cpp b/src/ue/nas/sm/establishment.cpp
+index 5b72126..ff26226 100644
+--- a/src/ue/nas/sm/establishment.cpp
++++ b/src/ue/nas/sm/establishment.cpp
+@@ -157,6 +157,7 @@ void NasSm::receiveEstablishmentAccept(const nas::PduSessionEstablishmentAccept
+ 
+     pduSession->psState = EPsState::ACTIVE;
+     pduSession->authorizedQoSRules = nas::utils::DeepCopyIe(msg.authorizedQoSRules);
++    updateQosRules(pduSession->psi, msg.authorizedQoSRules.data, true);
+     pduSession->sessionAmbr = nas::utils::DeepCopyIe(msg.sessionAmbr);
+     pduSession->sessionType = msg.selectedPduSessionType.pduSessionType;
+ 
+diff --git a/src/ue/nas/sm/modification.cpp b/src/ue/nas/sm/modification.cpp
+index 15cc1d1..d91ba1a 100644
+--- a/src/ue/nas/sm/modification.cpp
++++ b/src/ue/nas/sm/modification.cpp
+@@ -19,36 +19,24 @@
+ namespace nr::ue
+ {
+ 
+-/* QoS rules (TS 24.501 clause 9.11.4.13): id (1), length (2), operation/DQR/no. of filters (1), ...
+- * "create" rules are added, "delete" rules remove the rule with the same id. */
+-static void ApplyQosRules(OctetString &stored, const OctetString &update)
++/* QoS rules (TS 24.501 clause 9.11.4.13): decodes the operations of the IE and applies them
++ * to the rules of the session (all six operations, including adding filters to an existing
++ * rule, which Open5GS uses when a PCC rule receives new flows). The rules are used to classify
++ * the uplink packets. If the IE is not valid the previous rules stay in use. */
++bool NasSm::updateQosRules(int psi, const OctetString &ie, bool reset)
+ {
+-    auto rules = [](const OctetString &data) {
+-        std::vector<std::pair<int, OctetString>> out;
+-        int i = 0;
+-        while (i + 3 <= data.length())
+-        {
+-            int len = (data.getI(i + 1) << 8) | data.getI(i + 2);
+-            if (i + 3 + len > data.length())
+-                break;
+-            out.emplace_back(data.getI(i), data.subCopy(i, 3 + len));
+-            i += 3 + len;
+-        }
+-        return out;
+-    };
+-    auto current = rules(stored);
+-    for (auto &[id, rule] : rules(update))
++    std::vector<qos::QosRuleOperation> ops;
++    std::string error;
++    if (!qos::ParseQosRules(ie.data(), static_cast<size_t>(ie.length()), ops, error))
+     {
+-        int op = rule.length() > 3 ? (rule.getI(3) >> 5) & 0b111 : 0;
+-        for (auto it = current.begin(); it != current.end();)
+-            it = (it->first == id) ? current.erase(it) : it + 1;
+-        if (op != static_cast<int>(nas::EQoSOperationCode::DELETE_EXISTING))
+-            current.emplace_back(id, rule.copy());
++        m_logger->err("Invalid QoS rules for PSI[%d]: %s", psi, error.c_str());
++        return false;
+     }
+-    OctetString merged;
+-    for (auto &r : current)
+-        merged.append(r.second);
+-    stored = std::move(merged);
++    if (reset)
++        m_ulRules[psi].clear();
++    qos::ApplyQosRuleOperations(m_ulRules[psi], ops);
++    m_logger->info("QoS rules PSI[%d]:%s", psi, qos::DescribeRules(m_ulRules[psi]).c_str());
++    return true;
+ }
+ 
+ static std::string DescribeQosFlows(const nas::IEQoSFlowDescriptions &descriptions)
+@@ -94,7 +82,9 @@ void NasSm::receiveModificationCommand(const nas::PduSessionModificationCommand
+     {
+         if (!pduSession->authorizedQoSRules.has_value())
+             pduSession->authorizedQoSRules = nas::IEQoSRules{};
+-        ApplyQosRules(pduSession->authorizedQoSRules->data, msg.authorizedQoSRules->data);
++        // the IE kept in the session reflects the current rules, encoded as "create"
++        if (updateQosRules(psi, msg.authorizedQoSRules->data, false))
++            pduSession->authorizedQoSRules->data = OctetString(qos::EncodeQosRules(m_ulRules[psi]));
+     }
+ 
+     std::string flows;
+diff --git a/src/ue/nas/sm/qos_rules.cpp b/src/ue/nas/sm/qos_rules.cpp
+new file mode 100644
+index 0000000..47f23d2
+--- /dev/null
++++ b/src/ue/nas/sm/qos_rules.cpp
+@@ -0,0 +1,433 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: UE QoS rules and uplink classification (see qos_rules.hpp).
++//
++
++#include "qos_rules.hpp"
++
++#include <algorithm>
++
++namespace nr::ue::qos
++{
++
++static uint32_t Be32(const uint8_t *p)
++{
++    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
++           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
++}
++
++static uint16_t Be16(const uint8_t *p)
++{
++    return static_cast<uint16_t>((p[0] << 8) | p[1]);
++}
++
++// Length of the value of each component type, -1 if unknown (TS 24.501 table 9.11.4.13.1)
++static int ComponentValueLength(uint8_t type)
++{
++    switch (type)
++    {
++    case 0x01: // match-all
++        return 0;
++    case 0x10: // IPv4 remote address + mask
++    case 0x11: // IPv4 local address + mask
++        return 8;
++    case 0x20: // IPv6 remote address + mask (TS 24.008 encoding)
++    case 0x22: // IPv6 local address + mask
++        return 32;
++    case 0x21: // IPv6 remote address / prefix length
++    case 0x23: // IPv6 local address / prefix length
++        return 17;
++    case 0x30: // protocol identifier / next header
++        return 1;
++    case 0x40: // single local port
++    case 0x50: // single remote port
++        return 2;
++    case 0x41: // local port range
++    case 0x51: // remote port range
++        return 4;
++    case 0x60: // security parameter index
++        return 4;
++    case 0x70: // type of service / traffic class + mask
++        return 2;
++    case 0x80: // flow label
++        return 3;
++    case 0x81: // destination MAC address
++    case 0x82: // source MAC address
++        return 6;
++    case 0x83: // 802.1Q C-TAG VID
++    case 0x84: // 802.1Q S-TAG VID
++        return 2;
++    case 0x85: // 802.1Q C-TAG PCP/DEI
++    case 0x86: // 802.1Q S-TAG PCP/DEI
++        return 1;
++    case 0x87: // ethertype
++        return 2;
++    default:
++        return -1;
++    }
++}
++
++static bool IsMatchable(uint8_t type)
++{
++    switch (type)
++    {
++    case 0x01:
++    case 0x10:
++    case 0x11:
++    case 0x30:
++    case 0x40:
++    case 0x41:
++    case 0x50:
++    case 0x51:
++    case 0x60:
++    case 0x70:
++        return true;
++    default:
++        return false;
++    }
++}
++
++static void ParseFilterContents(const uint8_t *p, size_t len, PacketFilter &pf)
++{
++    pf.raw.assign(p, p + len);
++    size_t i = 0;
++    while (i < len)
++    {
++        PfComponent c{};
++        c.type = p[i++];
++        int vl = ComponentValueLength(c.type);
++        if (vl < 0 || i + static_cast<size_t>(vl) > len)
++        {
++            // unknown type or truncated contents: the rest of the filter cannot be interpreted
++            pf.unsupported = true;
++            return;
++        }
++        const uint8_t *v = p + i;
++        switch (c.type)
++        {
++        case 0x10:
++        case 0x11:
++            c.addr = Be32(v);
++            c.mask = Be32(v + 4);
++            break;
++        case 0x30:
++            c.value = v[0];
++            break;
++        case 0x40:
++        case 0x50:
++            c.lo = c.hi = Be16(v);
++            break;
++        case 0x41:
++        case 0x51:
++            c.lo = Be16(v);
++            c.hi = Be16(v + 2);
++            break;
++        case 0x60:
++            c.spi = Be32(v);
++            break;
++        case 0x70:
++            c.value = v[0];
++            c.valueMask = v[1];
++            break;
++        default:
++            break;
++        }
++        if (!IsMatchable(c.type))
++            pf.unsupported = true;
++        pf.components.push_back(c);
++        i += static_cast<size_t>(vl);
++    }
++}
++
++bool ParseQosRules(const uint8_t *data, size_t length, std::vector<QosRuleOperation> &ops, std::string &error)
++{
++    size_t i = 0;
++    while (i < length)
++    {
++        if (i + 4 > length)
++        {
++            error = "truncated QoS rule";
++            return false;
++        }
++        QosRuleOperation op{};
++        op.rule.id = data[i];
++        size_t ruleLen = Be16(data + i + 1);
++        size_t start = i + 3, end = start + ruleLen;
++        if (ruleLen < 1 || end > length)
++        {
++            error = "invalid length of QoS rule " + std::to_string(op.rule.id);
++            return false;
++        }
++        uint8_t hdr = data[start];
++        int code = (hdr >> 5) & 0x07;
++        if (code < 1 || code > 6)
++        {
++            error = "invalid operation " + std::to_string(code) + " of QoS rule " + std::to_string(op.rule.id);
++            return false;
++        }
++        op.op = static_cast<RuleOp>(code);
++        op.rule.isDefault = (hdr >> 4) & 0x01;
++        int numPf = hdr & 0x0F;
++        size_t j = start + 1;
++        for (int f = 0; f < numPf; f++)
++        {
++            if (op.op == RuleOp::MODIFY_DELETE_FILTERS)
++            {
++                if (j >= end)
++                {
++                    error = "truncated list of filters to delete";
++                    return false;
++                }
++                op.filterIdsToDelete.push_back(data[j] & 0x0F);
++                j++;
++                continue;
++            }
++            if (op.op == RuleOp::DELETE || op.op == RuleOp::MODIFY_NO_FILTERS)
++                break; // no filter list for these operations
++            if (j + 2 > end)
++            {
++                error = "truncated filter of QoS rule " + std::to_string(op.rule.id);
++                return false;
++            }
++            PacketFilter pf{};
++            pf.direction = (data[j] >> 4) & 0x03;
++            pf.id = data[j] & 0x0F;
++            size_t contLen = data[j + 1];
++            if (j + 2 + contLen > end)
++            {
++                error = "truncated contents of filter " + std::to_string(pf.id);
++                return false;
++            }
++            ParseFilterContents(data + j + 2, contLen, pf);
++            op.rule.filters.push_back(std::move(pf));
++            j += 2 + contLen;
++        }
++        // Precedence and QFI: present when at least two octets are left in the rule
++        if (end - j >= 2)
++        {
++            op.hasPrecedence = true;
++            op.rule.precedence = data[j];
++            op.rule.segregation = (data[j + 1] >> 6) & 0x01;
++            op.rule.qfi = data[j + 1] & 0x3F;
++        }
++        ops.push_back(std::move(op));
++        i = end;
++    }
++    return true;
++}
++
++static void MergeFilter(std::vector<PacketFilter> &filters, PacketFilter &&pf)
++{
++    for (auto &f : filters)
++    {
++        if (f.id == pf.id)
++        {
++            f = std::move(pf);
++            return;
++        }
++    }
++    filters.push_back(std::move(pf));
++}
++
++void ApplyQosRuleOperations(std::vector<QosRule> &rules, const std::vector<QosRuleOperation> &ops)
++{
++    for (auto op : ops)
++    {
++        auto it = std::find_if(rules.begin(), rules.end(), [&](const QosRule &r) { return r.id == op.rule.id; });
++        switch (op.op)
++        {
++        case RuleOp::CREATE:
++            if (it != rules.end())
++                *it = std::move(op.rule);
++            else
++                rules.push_back(std::move(op.rule));
++            break;
++        case RuleOp::DELETE:
++            if (it != rules.end())
++                rules.erase(it);
++            break;
++        case RuleOp::MODIFY_ADD_FILTERS:
++        case RuleOp::MODIFY_REPLACE_FILTERS:
++        case RuleOp::MODIFY_DELETE_FILTERS:
++        case RuleOp::MODIFY_NO_FILTERS: {
++            if (it == rules.end())
++            {
++                // modification of an unknown rule: treated as a creation if it has a QFI
++                if (op.hasPrecedence && op.op != RuleOp::MODIFY_DELETE_FILTERS)
++                    rules.push_back(std::move(op.rule));
++                break;
++            }
++            if (op.op == RuleOp::MODIFY_ADD_FILTERS)
++            {
++                for (auto &pf : op.rule.filters)
++                    MergeFilter(it->filters, std::move(pf));
++            }
++            else if (op.op == RuleOp::MODIFY_REPLACE_FILTERS)
++                it->filters = std::move(op.rule.filters);
++            else if (op.op == RuleOp::MODIFY_DELETE_FILTERS)
++            {
++                for (auto id : op.filterIdsToDelete)
++                    it->filters.erase(std::remove_if(it->filters.begin(), it->filters.end(),
++                                                     [id](const PacketFilter &f) { return f.id == id; }),
++                                      it->filters.end());
++            }
++            if (op.hasPrecedence)
++            {
++                it->precedence = op.rule.precedence;
++                it->qfi = op.rule.qfi;
++                it->segregation = op.rule.segregation;
++            }
++            it->isDefault = it->isDefault || op.rule.isDefault;
++            break;
++        }
++        }
++    }
++    std::stable_sort(rules.begin(), rules.end(), [](const QosRule &a, const QosRule &b) {
++        return a.precedence != b.precedence ? a.precedence < b.precedence : a.id < b.id;
++    });
++}
++
++std::vector<uint8_t> EncodeQosRules(const std::vector<QosRule> &rules)
++{
++    std::vector<uint8_t> out;
++    for (auto &r : rules)
++    {
++        std::vector<uint8_t> body;
++        size_t numPf = std::min<size_t>(r.filters.size(), 15);
++        body.push_back(static_cast<uint8_t>((static_cast<int>(RuleOp::CREATE) << 5) | (r.isDefault ? 0x10 : 0) |
++                                            static_cast<uint8_t>(numPf)));
++        for (size_t f = 0; f < numPf; f++)
++        {
++            auto &pf = r.filters[f];
++            body.push_back(static_cast<uint8_t>(((pf.direction & 0x03) << 4) | (pf.id & 0x0F)));
++            body.push_back(static_cast<uint8_t>(pf.raw.size()));
++            body.insert(body.end(), pf.raw.begin(), pf.raw.end());
++        }
++        body.push_back(r.precedence);
++        body.push_back(static_cast<uint8_t>((r.segregation ? 0x40 : 0) | (r.qfi & 0x3F)));
++        out.push_back(r.id);
++        out.push_back(static_cast<uint8_t>(body.size() >> 8));
++        out.push_back(static_cast<uint8_t>(body.size() & 0xFF));
++        out.insert(out.end(), body.begin(), body.end());
++    }
++    return out;
++}
++
++namespace
++{
++struct UlPacket
++{
++    uint8_t proto{}, tos{};
++    uint32_t src{}, dst{};
++    bool hasPorts{}, hasSpi{};
++    uint16_t sport{}, dport{};
++    uint32_t spi{};
++};
++} // namespace
++
++static bool MatchComponent(const PfComponent &c, const UlPacket &p)
++{
++    switch (c.type)
++    {
++    case 0x01:
++        return true;
++    case 0x10: // remote = destination in uplink
++        return (p.dst & c.mask) == (c.addr & c.mask);
++    case 0x11: // local = source (UE) in uplink
++        return (p.src & c.mask) == (c.addr & c.mask);
++    case 0x30:
++        return p.proto == c.value;
++    case 0x40:
++    case 0x41:
++        return p.hasPorts && p.sport >= c.lo && p.sport <= c.hi;
++    case 0x50:
++    case 0x51:
++        return p.hasPorts && p.dport >= c.lo && p.dport <= c.hi;
++    case 0x60:
++        return p.hasSpi && p.spi == c.spi;
++    case 0x70:
++        return (p.tos & c.valueMask) == (c.value & c.valueMask);
++    default:
++        return false;
++    }
++}
++
++int ClassifyUplink(const std::vector<QosRule> &rules, const uint8_t *ip, size_t len)
++{
++    int defaultQfi = 0;
++    for (auto &r : rules)
++        if (r.isDefault)
++            defaultQfi = r.qfi;
++    if (len < 20 || ((ip[0] >> 4) & 0x0F) != 4)
++        return defaultQfi;
++
++    UlPacket p{};
++    size_t ihl = static_cast<size_t>(ip[0] & 0x0F) * 4;
++    p.tos = ip[1];
++    p.proto = ip[9];
++    p.src = Be32(ip + 12);
++    p.dst = Be32(ip + 16);
++    bool firstFragment = (Be16(ip + 6) & 0x1FFF) == 0;
++    if (firstFragment && ihl >= 20 && len >= ihl + 4)
++    {
++        if (p.proto == 6 || p.proto == 17 || p.proto == 132)
++        {
++            p.hasPorts = true;
++            p.sport = Be16(ip + ihl);
++            p.dport = Be16(ip + ihl + 2);
++        }
++        else if (p.proto == 50)
++        {
++            p.hasSpi = true;
++            p.spi = Be32(ip + ihl);
++        }
++    }
++
++    for (auto &r : rules) // already sorted by precedence
++    {
++        for (auto &f : r.filters)
++        {
++            if (!(f.direction & 0x02) || f.unsupported)
++                continue; // downlink-only or uninterpretable filters
++            bool all = true;
++            for (auto &c : f.components)
++            {
++                if (!MatchComponent(c, p))
++                {
++                    all = false;
++                    break;
++                }
++            }
++            if (all)
++                return r.qfi;
++        }
++    }
++    return defaultQfi;
++}
++
++std::string DescribeRules(const std::vector<QosRule> &rules)
++{
++    std::string out;
++    for (auto &r : rules)
++    {
++        int ul = 0, dl = 0;
++        for (auto &f : r.filters)
++        {
++            if (f.direction & 0x02)
++                ul++;
++            if (f.direction & 0x01)
++                dl++;
++        }
++        out += " rule[" + std::to_string(r.id) + "] QFI[" + std::to_string(r.qfi) + "] prec[" +
++               std::to_string(r.precedence) + "]" + (r.isDefault ? " default" : "") + " PF ul/dl[" +
++               std::to_string(ul) + "/" + std::to_string(dl) + "]";
++    }
++    return out;
++}
++
++} // namespace nr::ue::qos
+diff --git a/src/ue/nas/sm/qos_rules.hpp b/src/ue/nas/sm/qos_rules.hpp
+new file mode 100644
+index 0000000..6ede90b
+--- /dev/null
++++ b/src/ue/nas/sm/qos_rules.hpp
+@@ -0,0 +1,91 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: UE QoS rules (TS 24.501 clause 9.11.4.13) and classification of the uplink
++// packets. In 5G it is the UE that assigns to every uplink packet the QFI of its QoS flow, with
++// the filters of the QoS rules received in the PDU Session Establishment Accept and in the PDU
++// Session Modification Command (TS 23.501 clause 5.7.1.5); the QFI then travels with the packet
++// over the radio link (SDAP header). No dependencies on the rest of UERANSIM, so that it can be
++// tested on its own.
++//
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace nr::ue::qos
++{
++
++// Component of a packet filter (TS 24.501 table 9.11.4.13.1)
++struct PfComponent
++{
++    uint8_t type{};
++    uint32_t addr{}, mask{}; // 0x10, 0x11 (network order converted to host order)
++    uint16_t lo{}, hi{};     // 0x40, 0x41, 0x50, 0x51
++    uint8_t value{}, valueMask{}; // 0x30 (protocol), 0x70 (ToS and mask)
++    uint32_t spi{};          // 0x60
++};
++
++struct PacketFilter
++{
++    uint8_t id{};             // packet filter identifier (4 bits)
++    uint8_t direction{};      // 0 reserved, 1 downlink only, 2 uplink only, 3 bidirectional
++    bool unsupported{};       // contains unhandled components: it is never applied
++    std::vector<PfComponent> components;
++    std::vector<uint8_t> raw; // encoded contents, for EncodeQosRules
++};
++
++struct QosRule
++{
++    uint8_t id{};
++    bool isDefault{};         // DQR
++    uint8_t precedence{255};
++    uint8_t qfi{};
++    bool segregation{};
++    std::vector<PacketFilter> filters;
++};
++
++// Operations on the rules (TS 24.501 table 9.11.4.13.1, rule operation code)
++enum class RuleOp : uint8_t
++{
++    CREATE = 1,
++    DELETE = 2,
++    MODIFY_ADD_FILTERS = 3,
++    MODIFY_REPLACE_FILTERS = 4,
++    MODIFY_DELETE_FILTERS = 5,
++    MODIFY_NO_FILTERS = 6,
++};
++
++struct QosRuleOperation
++{
++    RuleOp op{};
++    QosRule rule;                    // only the id for DELETE
++    bool hasPrecedence{};            // precedence and QFI present in the message
++    std::vector<uint8_t> filterIdsToDelete; // for MODIFY_DELETE_FILTERS
++};
++
++// Decodes the contents of the "QoS rules" IE (without the IEI and the IE length)
++bool ParseQosRules(const uint8_t *data, size_t length, std::vector<QosRuleOperation> &ops, std::string &error);
++
++// Applies the operations to the rule set of the session and sorts it by precedence
++void ApplyQosRuleOperations(std::vector<QosRule> &rules, const std::vector<QosRuleOperation> &ops);
++
++// Encodes the rules as "create" (to keep the current state in the IE of the session)
++std::vector<uint8_t> EncodeQosRules(const std::vector<QosRule> &rules);
++
++// QFI of the uplink IPv4 packet according to the rules (sorted by precedence): the QFI of
++// the first rule with a matching uplink/bidirectional filter, otherwise the QFI of the
++// default rule; 0 if there are no usable rules.
++int ClassifyUplink(const std::vector<QosRule> &rules, const uint8_t *packet, size_t length);
++
++// Short description of the rules for the log
++std::string DescribeRules(const std::vector<QosRule> &rules);
++
++} // namespace nr::ue::qos
+diff --git a/src/ue/nas/sm/sap.cpp b/src/ue/nas/sm/sap.cpp
+index ac5dbd3..de0e943 100644
+--- a/src/ue/nas/sm/sap.cpp
++++ b/src/ue/nas/sm/sap.cpp
+@@ -72,6 +72,8 @@ void NasSm::handleUplinkDataRequest(int psi, OctetString &&data)
+ 
+         auto m = std::make_unique<NmUeNasToRls>(NmUeNasToRls::DATA_PDU_DELIVERY);
+         m->psi = psi;
++        // 5G-MCPTT: QFI of the packet according to the QoS rules of the session (TS 23.501 5.7.1.5)
++        m->qfi = qos::ClassifyUplink(m_ulRules[psi], data.data(), static_cast<size_t>(data.length()));
+         m->pdu = std::move(data);
+         m_base->rlsTask->push(std::move(m));
+     }
+diff --git a/src/ue/nas/sm/sm.hpp b/src/ue/nas/sm/sm.hpp
+index a523415..fbe6c3f 100644
+--- a/src/ue/nas/sm/sm.hpp
++++ b/src/ue/nas/sm/sm.hpp
+@@ -11,6 +11,7 @@
+ #include <array>
+ #include <bitset>
+ #include <lib/nas/nas.hpp>
++#include <ue/nas/sm/qos_rules.hpp>
+ #include <ue/nts.hpp>
+ #include <ue/types.hpp>
+ #include <utils/nts.hpp>
+@@ -30,6 +31,8 @@ class NasSm
+ 
+     std::array<PduSession *, 16> m_pduSessions{};
+     std::array<ProcedureTransaction, 255> m_procedureTransactions{};
++    // 5G-MCPTT: QoS rules of each PDU session, to classify the uplink packets (QFI)
++    std::array<std::vector<qos::QosRule>, 16> m_ulRules{};
+ 
+     friend class UeCmdHandler;
+     friend class NasMm;
+@@ -81,6 +84,7 @@ class NasSm
+ 
+     /* Modification (5G-MCPTT) */
+     void receiveModificationCommand(const nas::PduSessionModificationCommand &msg);
++    bool updateQosRules(int psi, const OctetString &ie, bool reset);
+ 
+   private: /* Timer */
+     std::unique_ptr<UeTimer> newTransactionTimer(int code);
+diff --git a/src/ue/nts.hpp b/src/ue/nts.hpp
+index 0e23a43..30c5e00 100644
+--- a/src/ue/nts.hpp
++++ b/src/ue/nts.hpp
+@@ -234,6 +234,7 @@ struct NmUeNasToRls : NtsMessage
+ 
+     // DATA_PDU_DELIVERY
+     int psi{};
++    int qfi{}; // 5G-MCPTT: QFI assigned by the QoS rules (0 = none)
+     OctetString pdu;
+ 
+     explicit NmUeNasToRls(PR present) : NtsMessage(NtsMessageType::UE_NAS_TO_RLS), present(present)
+@@ -289,6 +290,9 @@ struct NmUeRlsToRls : NtsMessage
+     // DOWNLINK_DATA
+     int psi{};
+ 
++    // UPLINK_DATA (5G-MCPTT: QFI of the packet, carried in RLS like the SDAP header)
++    int qfi{};
++
+     // UPLINK_DATA
+     // DOWNLINK_DATA
+     // UPLINK_RRC
+diff --git a/src/ue/rls/ctl_task.cpp b/src/ue/rls/ctl_task.cpp
+index 696c80f..a2c9ac4 100644
+--- a/src/ue/rls/ctl_task.cpp
++++ b/src/ue/rls/ctl_task.cpp
+@@ -59,7 +59,7 @@ void RlsControlTask::onLoop()
+             handleRlsMessage(w.cellId, *w.msg);
+             break;
+         case NmUeRlsToRls::UPLINK_DATA:
+-            handleUplinkDataDelivery(w.psi, std::move(w.data));
++            handleUplinkDataDelivery(w.psi, w.qfi, std::move(w.data));
+             break;
+         case NmUeRlsToRls::UPLINK_RRC:
+             handleUplinkRrcDelivery(w.cellId, w.pduId, w.rrcChannel, std::move(w.data));
+@@ -121,7 +121,7 @@ void RlsControlTask::handleRlsMessage(int cellId, rls::RlsMessage &msg)
+             }
+ 
+             auto w = std::make_unique<NmUeRlsToRls>(NmUeRlsToRls::DOWNLINK_DATA);
+-            w->psi = static_cast<int>(m.payload);
++            w->psi = static_cast<int>(m.payload & 0xFF); // 5G-MCPTT: the high bits may carry the QFI
+             w->data = std::move(m.pdu);
+             m_mainTask->push(std::move(w));
+         }
+@@ -192,12 +192,14 @@ void RlsControlTask::handleUplinkRrcDelivery(int cellId, uint32_t pduId, rrc::Rr
+     m_udpTask->send(cellId, msg);
+ }
+ 
+-void RlsControlTask::handleUplinkDataDelivery(int psi, OctetString &&data)
++void RlsControlTask::handleUplinkDataDelivery(int psi, int qfi, OctetString &&data)
+ {
+     rls::RlsPduTransmission msg{m_shCtx->sti};
+     msg.pduType = rls::EPduType::DATA;
+     msg.pdu = std::move(data);
+-    msg.payload = static_cast<uint32_t>(psi);
++    // 5G-MCPTT: the QFI chosen by the UE travels with the packet (like the SDAP header), in bits 8-13
++    // of the RLS payload field, which for data contains only the PSI; 0 = QFI not indicated
++    msg.payload = static_cast<uint32_t>(psi) | (static_cast<uint32_t>(qfi & 0x3F) << 8);
+     msg.pduId = 0;
+ 
+     m_udpTask->send(m_servingCell, msg);
+diff --git a/src/ue/rls/ctl_task.hpp b/src/ue/rls/ctl_task.hpp
+index b1944c9..f136bfd 100644
+--- a/src/ue/rls/ctl_task.hpp
++++ b/src/ue/rls/ctl_task.hpp
+@@ -48,7 +48,7 @@ class RlsControlTask : public NtsTask
+     void handleRlsMessage(int cellId, rls::RlsMessage &msg);
+     void handleSignalChange(int cellId, int dbm);
+     void handleUplinkRrcDelivery(int cellId, uint32_t pduId, rrc::RrcChannel channel, OctetString &&data);
+-    void handleUplinkDataDelivery(int psi, OctetString &&data);
++    void handleUplinkDataDelivery(int psi, int qfi, OctetString &&data);
+     void onAckControlTimerExpired();
+     void onAckSendTimerExpired();
+ };
+diff --git a/src/ue/rls/task.cpp b/src/ue/rls/task.cpp
+index 835c9bf..b1b6431 100644
+--- a/src/ue/rls/task.cpp
++++ b/src/ue/rls/task.cpp
+@@ -121,6 +121,7 @@ void UeRlsTask::onLoop()
+         case NmUeNasToRls::DATA_PDU_DELIVERY: {
+             auto m = std::make_unique<NmUeRlsToRls>(NmUeRlsToRls::UPLINK_DATA);
+             m->psi = w.psi;
++            m->qfi = w.qfi;
+             m->data = std::move(w.pdu);
+             m_ctlTask->push(std::move(m));
+             break;

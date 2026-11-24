@@ -6,7 +6,7 @@ source "$(dirname "$0")/lib.sh"
 
 ops=$(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env")
 n=$(running_devices | wc -l)
-[[ $n -gt 0 ]] || die "the lab is not running (./5g-roaming start)"
+[[ $n -gt 0 ]] || die "the lab is not running (./5g-sip start)"
 info "$n devices running"
 rc=0
 check() { # check <device> <description> <shell test>
@@ -35,8 +35,13 @@ for line in open('/var/log/$dev-events.jsonl'):
         last[e['ue']] = e.get('code')
 print(sum(1 for c in last.values() if c == 200), len(last))
 PY" 2>/dev/null)
-		read -r good total <<< "${res:-0 0}"
-		if [[ $total -gt 0 && $good == "$total" ]]; then ok "$dev: $good/$total IMS clients registered"
+		read -r good _ <<< "${res:-0 0}"
+		# the clients the device must have (UE_COUNT, ROAM_COUNT), not only those that have tried to register:
+		# ue-agent follows the plan of a run only when all its UEs have their ims session
+		var=UE_COUNT
+		[[ $dev == *_roam ]] && var=ROAM_COUNT
+		total=$(sed -nE "s/^$var=\"?([0-9]+)\"?$/\1/p" "$LAB_DIR/shared/env/$op.env")
+		if [[ ${total:-0} -gt 0 && $good == "$total" ]]; then ok "$dev: $good/$total IMS clients registered"
 		else ko "$dev: $good/$total IMS clients registered"; rc=1; fi
 	done
 done

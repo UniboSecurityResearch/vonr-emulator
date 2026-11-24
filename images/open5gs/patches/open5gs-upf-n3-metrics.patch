@@ -1,0 +1,46 @@
+Kathara lab 5G-MCPTT - Open5GS f87da618: N3 counters of the UPF
+
+Upstream disabled the GTP-U counters of N3 in the data path of the UPF (issue #2210: metrics reduce
+the throughput of a production UPF), so fivegs_ep_n3_gtp_indatapktn3upf, ..._outdatapktn3upf and the
+volumes per QoS level stayed at 0. The lab carries a few calls and some best effort load, so the
+counters are enabled again: packets per direction and volume per QFI (5QI 1, 65, 67 ... visible
+separately in Grafana). The downlink volume is counted only when the PDR has a QER.
+
+diff --git a/src/upf/gtp-path.c b/src/upf/gtp-path.c
+index c2fa1c4..cbbf2b5 100644
+--- a/src/upf/gtp-path.c
++++ b/src/upf/gtp-path.c
+@@ -222,12 +222,14 @@ static void _gtpv1_tun_recv_common_cb(
+      * Metrics reduce data plane performance.
+      * It should not be used on the UPF/SGW-U data plane
+      * until this issue is resolved.
++     *
++     * 5G-MCPTT: enabled for the lab (a few calls, not a high throughput
++     * UPF), with the QFI only when the PDR has a QER.
+      */
+-#if 0
+     upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_GTP_OUTDATAPKTN3UPF);
+-    upf_metrics_inst_by_qfi_add(pdr->qer->qfi,
+-        UPF_METR_CTR_GTP_OUTDATAVOLUMEQOSLEVELN3UPF, recvbuf->len);
+-#endif
++    if (pdr->qer)
++        upf_metrics_inst_by_qfi_add(pdr->qer->qfi,
++            UPF_METR_CTR_GTP_OUTDATAVOLUMEQOSLEVELN3UPF, recvbuf->len);
+ 
+     if (report.type.downlink_data_report) {
+         ogs_assert(pdr->sess);
+@@ -395,12 +397,12 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
+          * Metrics reduce data plane performance.
+          * It should not be used on the UPF/SGW-U data plane
+          * until this issue is resolved.
++         *
++         * 5G-MCPTT: enabled for the lab.
+          */
+-#if 0
+         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_GTP_INDATAPKTN3UPF);
+         upf_metrics_inst_by_qfi_add(header_desc.qos_flow_identifier,
+                 UPF_METR_CTR_GTP_INDATAVOLUMEQOSLEVELN3UPF, pkbuf->len);
+-#endif
+ 
+         pfcp_object = ogs_pfcp_object_find_by_teid(header_desc.teid);
+         if (!pfcp_object) {

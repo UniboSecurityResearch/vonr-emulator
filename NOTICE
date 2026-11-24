@@ -1,4 +1,4 @@
-5G-roaming
+5G-sip
 Copyright (C) 2026 Lorenzo Rinieri, University of Bologna
 Licensed under the GNU General Public License v3.0 or later (LICENSE).
 
@@ -9,10 +9,12 @@ This repository contains or adapts material from:
   functions, OpenSIPS CSCFs, PyHSS, DNS, MySQL and RTPEngine under nf/ (adapted).
 - 5G-MCPTT (the companion lab of the same author), GPL-3.0-or-later: the S-CSCF iFC engine, the IBCF with
   topology hiding, the SIP message parser and parts of the configurations (adapted).
+- The Dockerfiles, init scripts and patches of the container images under images/, from the 5G-MCPTT
+  repository; those derived from docker_open5gs keep its notice (images/LICENSE.docker_open5gs).
 
-The lab runs on container images that are not part of this repository (built from the 5G-MCPTT repository):
-Open5GS (AGPL-3.0), OpenSIPS (GPL-2.0), PyHSS (AGPL-3.0), UERANSIM (GPL-3.0), RTPEngine (GPL-3.0),
-MongoDB (SSPL), MySQL (GPL-2.0), BIND 9 (MPL-2.0). Their licences apply to them.
+The images built from images/ contain Open5GS (AGPL-3.0), OpenSIPS (GPL-2.0), PyHSS (AGPL-3.0),
+UERANSIM (GPL-3.0), RTPEngine (GPL-3.0), MongoDB (SSPL), MySQL (GPL-2.0), BIND 9 (MPL-2.0) and their
+dependencies, under their own licences.
 
 The message and network function identifiers of the exported signalling flows follow Tables I and II of:
 A. Iacobelli, G. Franceschelli, L. Rinieri, M. Musolesi, M. Prandini, F. Callegati, "SIP-Classifier:

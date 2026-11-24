@@ -5,23 +5,14 @@
 ## A run
 
 ```bash
-./5g-roaming generate --calls 500 --rate 30                          # uncalibrated profile, 30% of the calls with an anomaly
-./5g-roaming generate --calls 500 --profile calibrated-sip-classifier  # weights calibrated on a reference corpus
+./5g-sip generate --calls 500 --rate 30                            # uncalibrated profile, 30% of the calls with an anomaly
+./5g-sip generate --calls 500 --profile calibrated-sip-classifier  # weights calibrated on a reference corpus
 ```
 
 [`scripts/generate.py`](../scripts/generate.py) plans the calls, writes the plans of the user agents and the
 configuration of the services and of the faults, starts the captures, publishes the run, applies the transport
-anomalies in their windows, waits for the last call and exports the dataset. Options:
-
-| Option | Meaning |
-|---|---|
-| `--calls N`, `--rate R` | number of calls, arrivals per minute (Poisson) |
-| `--anomalies P` | share of the calls with an anomaly (default 0.3, or the one of the profile) |
-| `--profile NAME` | `uncalibrated` (the catalogue, default) or a calibrated profile of `profiles/` |
-| `--uniform` | every variant, scope, group, setup and anomaly with the same weight (to measure their signatures) |
-| `--only V,...`, `--only-anomalies A,...` | only these variants or anomalies |
-| `--seed S`, `--run NAME`, `--plan-only`, `--li-targets N` | reproducibility, name, plan without running it, lawful interception targets |
-| `--stop-lab` | stop the lab when the run is over (also after an error): the 96 devices take resources while idle |
+anomalies in their windows, waits for the last call and exports the dataset. Its options, and how a run is tested:
+[Usage and tests](usage.md#runs-of-the-generator).
 
 A line (a 5G, CS or PSTN subscriber) takes part in one call at a time; the services of a call (e.g. the forwarding of
 the callee) are active only while its lines are reserved for it. A call with an anomaly draws the anomaly first, then
@@ -74,8 +65,14 @@ of the network of the lab: the captures and the flows are never edited.
 | User equipment (plan) | `ue-no-ack`, `ue-no-prack`, `ue-wrong-rack`, `ue-no-update`, `ue-double-bye`, `ue-bye-before-ack`, `ue-malformed-sdp`, `ue-cancel-race`, `ue-no-bye-answer`, `ue-no-prack-answer`, `ue-radio-loss` | protocol faults of the terminals; `ue-radio-loss`: the UE leaves the coverage (no more media, no answer) and the P-CSCF releases the session when RTPEngine sees no media from it |
 | Transport (netem) | `scscf-loss`, `icscf-delay`, `pcscf-loss`, `ibcf-loss` | loss or delay on the interfaces of the network function |
 
-A fault of a network function applies only to the call it is meant for (caller, callee, time window and, for the MTAS,
-the originating or terminating case). The anomalies with a window (transport, process failures, links, DNS) act on
+A fault of a network function applies only to the call it is meant for, within its time window: the network function
+recognises the call by the numbers of the caller and of the callee (`imslab/faults.py`, `parties()`) in the initial
+INVITE, which goes to the public identity of the callee or, for a roamer, to its registered contact (then the To
+carries the number), and in every later message of the dialog, whatever its direction (the BYE of the callee has the
+callee in From). The generator targets a network function that the call crosses on the side it hits: the MTAS and
+the ASLI only on a side that their operator serves with the iFCs of a 5G subscriber (not the CS subscribers, not the
+participants that a conference focus calls), with the session case of that side (originating or terminating); the
+IBCFs only before a barring MTAS rejects the call; a lost ACK or BYE only on an answered call. The anomalies with a window (transport, process failures, links, DNS) act on
 everything that crosses what they affect in that window, so the other calls hit by the window are marked as exposed
 (`exposed:<anomaly>` in `dialogs.csv`). The generator applies and reverts the windows; overlapping windows on the same
 network function or DNS zone apply once and end with the last one.

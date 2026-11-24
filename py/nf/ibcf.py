@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IBCF of an operator of the 5G-roaming lab: the SIP border of its IMS network towards the other operators
+"""IBCF of an operator of the 5G-sip lab: the SIP border of its IMS network towards the other operators
 (TS 23.228 clause 4.14, TS 24.229 clause 5.10), a stateless proxy with network topology hiding, on the IMS
 segment of the operator and on the inter-operator network (ipx). From the IBCF of the 5G-MCPTT lab.
 
@@ -207,7 +207,7 @@ class Ibcf:
         self.nets = [env["LAB_NETWORK"], env["UE_IPV4_IMS"]]
         self.thig = None
         if env.get("IBCF_THIG", "1") == "1":
-            key = env.get("IBCF_THIG_KEY") or hashlib.sha256(f"5g-roaming-thig-{env['IMS_DOMAIN']}".encode()
+            key = env.get("IBCF_THIG_KEY") or hashlib.sha256(f"5g-sip-thig-{env['IMS_DOMAIN']}".encode()
                                                               ).hexdigest()[:32]
             self.thig = Thig(bytes.fromhex(key), env["IMS_DOMAIN"], self.nets, [env["IMS_DOMAIN"]])
 

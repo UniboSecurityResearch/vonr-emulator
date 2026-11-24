@@ -7,6 +7,9 @@ lab/shared/env/run.env
 !/lab/shared/
 # the runs of the generator
 /runs/
+# logs and archives of images/build.sh
+/images/logs/
+/images/out/
 # outputs
 datasets/
 dist/

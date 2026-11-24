@@ -1,0 +1,388 @@
+Kathara lab 5G-MCPTT - Open5GS f87da618: order of the QoS flow release (SMF)
+
+When releasing a QoS flow requested by the PCF (end of the call) the SMF removed the PDR/QER
+from the UPF via PFCP and only afterwards sent the PDU Session Resource Modify to the gNB: in
+the few ms in between the UPF dropped the uplink packets with the QFI just released
+("Off-filter G-PDU"). As in TS 23.502 4.3.3.2 (step 12) the SMF now sends N1/N2 first, and
+the PFCP request, already built, is sent on the PDUSessionResourceModifyResponse of the gNB
+(or after a 1 s guard time).
+
+diff --git a/lib/pfcp/xact.h b/lib/pfcp/xact.h
+index bbdb879d2..29130c807 100644
+--- a/lib/pfcp/xact.h
++++ b/lib/pfcp/xact.h
+@@ -118,6 +118,13 @@ typedef struct ogs_pfcp_xact_s {
+ #define OGS_PFCP_MODIFY_URR_TIME_QUOTA ((uint64_t)1<<32)
+ #define OGS_PFCP_MODIFY_URR_VOLUME_THRESH ((uint64_t)1<<33)
+ #define OGS_PFCP_MODIFY_URR_TIME_THRESH ((uint64_t)1<<34)
++/*
++ * 5GC (SMF): N4 removal of QoS flows whose release has already been
++ * signalled to the 5G-AN/UE (TS 23.502 4.3.3.2 step 12). The request is
++ * built at release time but transmitted only when the N2 PDU Session
++ * Resource Modify Response arrives (or when the guard timer expires).
++ */
++#define OGS_PFCP_MODIFY_AN_RELEASED ((uint64_t)1<<35)
+     uint64_t        modify_flags;
+ 
+ #define OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED 1
+diff --git a/src/smf/binding.c b/src/smf/binding.c
+index 6bbede095..e2f6a3a95 100644
+--- a/src/smf/binding.c
++++ b/src/smf/binding.c
+@@ -22,6 +22,7 @@
+ #include "pfcp-path.h"
+ #include "gtp-path.h"
+ #include "sbi-path.h"
++#include "ngap-path.h"
+ 
+ #include "ipfw/ipfw2.h"
+ 
+@@ -487,6 +488,53 @@ int smf_gtp2_send_update_bearer_request(smf_bearer_t *bearer)
+     return rv;
+ }
+ 
++/*
++ * Network-requested (PCF-initiated) QoS flow release, non-roaming/LBO.
++ *
++ * 1. N1 PDU Session Modification Command (delete QoS rules / QoS flow
++ *    descriptions) + N2 PDU Session Resource Modify Request Transfer
++ *    (QoS Flow To Release List) towards the AMF.
++ * 2. PFCP Session Modification Request removing PDR/FAR/QER/URR of the
++ *    released QoS flows, built now but held (delayed commit) until the
++ *    N2 PDU Session Resource Modify Response arrives
++ *    (ngap_handle_pdu_session_resource_modify_response_transfer()) or
++ *    SMF_QOS_FLOW_RELEASE_N4_GUARD expires.
++ * 3. The QoS flow contexts are removed in the PFCP response handler.
++ */
++static void qos_flow_release_an_first(smf_sess_t *sess, uint64_t pfcp_flags)
++{
++    smf_n1_n2_message_transfer_param_t param;
++
++    ogs_assert(sess);
++    ogs_assert(pfcp_flags & OGS_PFCP_MODIFY_REMOVE);
++    ogs_assert(pfcp_flags & OGS_PFCP_MODIFY_NETWORK_REQUESTED);
++
++    /*
++     * TS24.501 6.2.1: a command not sent as result of a request
++     * carries PTI "no procedure transaction identity assigned".
++     */
++    sess->pti = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
++
++    memset(&param, 0, sizeof(param));
++    param.state = SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION;
++    param.n1smbuf = gsm_build_pdu_session_modification_command(
++            sess,
++            OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE,
++            OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION);
++    ogs_assert(param.n1smbuf);
++    param.n2smbuf =
++        ngap_build_pdu_session_resource_release_request_transfer(
++                sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
++    ogs_assert(param.n2smbuf);
++
++    /* Marks every QoS flow in qos_flow_to_modify_list as release-pending */
++    ogs_assert(OGS_OK ==
++            smf_5gc_pfcp_send_qos_flow_release_after_an(
++                sess, pfcp_flags, SMF_QOS_FLOW_RELEASE_N4_GUARD));
++
++    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
++}
++
+ void smf_qos_flow_binding(smf_sess_t *sess)
+ {
+     int rv;
+@@ -762,11 +810,23 @@ void smf_qos_flow_binding(smf_sess_t *sess)
+     }
+ 
+     if (ogs_list_count(&sess->qos_flow_to_modify_list)) {
+-        ogs_assert(OGS_OK ==
+-                smf_5gc_pfcp_send_qos_flow_list_modification_request(
+-                    sess, NULL,
+-                    HOME_ROUTED_ROAMING_IN_HSMF(sess) ?
+-                        OGS_PFCP_MODIFY_HOME_ROUTED_ROAMING|pfcp_flags :
+-                        pfcp_flags, 0));
++        if ((pfcp_flags & OGS_PFCP_MODIFY_REMOVE) &&
++            !HOME_ROUTED_ROAMING_IN_HSMF(sess)) {
++            /*
++             * TS 23.502 4.3.3.2 network-requested QoS flow release:
++             * release the QoS flow in the 5G-AN/UE first (steps 3b-11) and
++             * update the UPF only afterwards (step 12), so that uplink
++             * G-PDUs still marked with the released QFI are not dropped
++             * by the UPF while the 5G-AN is still using that QFI.
++             */
++            qos_flow_release_an_first(sess, pfcp_flags);
++        } else {
++            ogs_assert(OGS_OK ==
++                    smf_5gc_pfcp_send_qos_flow_list_modification_request(
++                        sess, NULL,
++                        HOME_ROUTED_ROAMING_IN_HSMF(sess) ?
++                            OGS_PFCP_MODIFY_HOME_ROUTED_ROAMING|pfcp_flags :
++                            pfcp_flags, 0));
++        }
+     }
+ }
+diff --git a/src/smf/context.c b/src/smf/context.c
+index 96516af69..f52511a58 100644
+--- a/src/smf/context.c
++++ b/src/smf/context.c
+@@ -2838,6 +2838,9 @@ smf_bearer_t *smf_qos_flow_find_by_pcc_rule_id(
+     ogs_assert(pcc_rule_id);
+ 
+     ogs_list_for_each(&sess->bearer_list, qos_flow) {
++        /* A QoS flow being released no longer belongs to its PCC rule */
++        if (SMF_QOS_FLOW_RELEASE_PENDING(qos_flow))
++            continue;
+         if (qos_flow->pcc_rule.id &&
+             strcmp(qos_flow->pcc_rule.id, pcc_rule_id) == 0)
+             return qos_flow;
+@@ -2947,6 +2950,14 @@ int smf_bearer_remove(smf_bearer_t *bearer)
+     sess = smf_sess_find_by_id(bearer->sess_id);
+     ogs_assert(sess);
+ 
++    /*
++     * 5GC: if a deferred N4 QoS flow release is still held (e.g. the PDU
++     * session is being removed before the N2 response arrived), drop it so
++     * that it is never sent with stale PDR/FAR/QER IDs.
++     */
++    if (SMF_QOS_FLOW_RELEASE_PENDING(bearer))
++        smf_5gc_pfcp_cancel_qos_flow_release(sess, bearer);
++
+     ogs_list_remove(&sess->bearer_list, bearer);
+ 
+     ogs_assert(bearer->dl_pdr);
+diff --git a/src/smf/context.h b/src/smf/context.h
+index 54736a6b0..23870fbb3 100644
+--- a/src/smf/context.h
++++ b/src/smf/context.h
+@@ -274,9 +274,24 @@ typedef struct smf_bearer_s {
+     uint8_t num_of_pf_to_delete;
+     uint8_t pf_to_delete[OGS_MAX_NUM_OF_FLOW_IN_NAS];
+ 
++    /*
++     * 5GC only: network-requested QoS flow release in progress.
++     * The N1/N2 release has been sent to the AMF; the PFCP transaction
++     * that removes the PDR/FAR/QER/URR of this flow is held (delayed commit)
++     * until the N2 PDU Session Resource Modify Response arrives
++     * (TS 23.502 4.3.3.2 step 12), or until SMF_QOS_FLOW_RELEASE_N4_GUARD
++     * expires. OGS_INVALID_POOL_ID when no release is pending.
++     */
++    ogs_pool_id_t   release_xact_id;
++
+     ogs_pool_id_t   sess_id;
+ } smf_bearer_t;
+ 
++#define SMF_QOS_FLOW_RELEASE_N4_GUARD ogs_time_from_msec(1000)
++#define SMF_QOS_FLOW_RELEASE_PENDING(__qOS_fLOW) \
++    ((__qOS_fLOW)->release_xact_id >= OGS_MIN_POOL_ID && \
++     (__qOS_fLOW)->release_xact_id <= OGS_MAX_POOL_ID)
++
+ #define SMF_SESS(pfcp_sess) ogs_container_of(pfcp_sess, smf_sess_t, pfcp)
+ typedef struct smf_sess_s {
+     ogs_sbi_object_t sbi;
+diff --git a/src/smf/n4-handler.c b/src/smf/n4-handler.c
+index 673c7c8e1..28edd56ad 100644
+--- a/src/smf/n4-handler.c
++++ b/src/smf/n4-handler.c
+@@ -262,6 +262,7 @@ void smf_5gc_n4_handle_session_modification_response(
+     int trigger = 0;
+     ogs_sbi_stream_t *stream = NULL;
+     smf_bearer_t *qos_flow = NULL;
++    ogs_pool_id_t xact_id = OGS_INVALID_POOL_ID;
+ 
+     OGS_LIST(pdr_to_create_list);
+ 
+@@ -273,6 +274,7 @@ void smf_5gc_n4_handle_session_modification_response(
+     flags = xact->modify_flags;
+     ogs_assert(flags);
+     trigger = xact->delete_trigger;
++    xact_id = xact->id;
+ 
+     /* 'stream' could be NULL in smf_qos_flow_binding() */
+     if (xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
+@@ -308,6 +310,37 @@ void smf_5gc_n4_handle_session_modification_response(
+         status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+     }
+ 
++    if (flags & OGS_PFCP_MODIFY_AN_RELEASED) {
++        /*
++         * Deferred N4 part of a network-requested QoS flow release
++         * (TS 23.502 4.3.3.2 step 12). N1/N2 were already sent by
++         * qos_flow_release_an_first() and acknowledged by the 5G-AN,
++         * so only the QoS flow contexts are left to free. They are freed
++         * even if the UPF rejected the request: the UE and the 5G-AN no
++         * longer have these QoS flows.
++         */
++        if (sess) {
++            smf_bearer_t *next = NULL;
++
++            if (status != OGS_SBI_HTTP_STATUS_OK)
++                ogs_error("Deferred QoS flow release rejected by UPF "
++                        "[status:%d]", status);
++
++            ogs_list_for_each_safe(&sess->bearer_list, next, qos_flow) {
++                if (qos_flow->release_xact_id != xact_id)
++                    continue;
++
++                smf_metrics_inst_by_5qi_add(
++                        &sess->serving_plmn_id,
++                        &sess->s_nssai,
++                        sess->session.qos.index,
++                        SMF_METR_GAUGE_SM_QOSFLOWNBR, -1);
++                smf_bearer_remove(qos_flow);
++            }
++        }
++        return;
++    }
++
+     if (status == OGS_SBI_HTTP_STATUS_OK) {
+         int i;
+ 
+diff --git a/src/smf/ngap-handler.c b/src/smf/ngap-handler.c
+index 1c9a600a9..fb723154b 100644
+--- a/src/smf/ngap-handler.c
++++ b/src/smf/ngap-handler.c
+@@ -506,6 +506,13 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
+         /* QosFlow Release */
+         rv = OGS_OK;
+ 
++        /*
++         * TS 23.502 4.3.3.2 step 12: the 5G-AN has released the QoS
++         * flow(s); now remove the corresponding PDR/FAR/QER/URR in the UPF
++         * (transmit the PFCP request held by qos_flow_release_an_first()).
++         */
++        smf_5gc_pfcp_commit_qos_flow_release(sess);
++
+         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+ 
+         goto cleanup;
+diff --git a/src/smf/pfcp-path.c b/src/smf/pfcp-path.c
+index 0047f20ae..d24243432 100644
+--- a/src/smf/pfcp-path.c
++++ b/src/smf/pfcp-path.c
+@@ -720,6 +720,110 @@ int smf_5gc_pfcp_send_one_qos_flow_modification_request(
+     return rv;
+ }
+ 
++/*
++ * TS 23.502 4.3.3.2 (network-requested PDU Session Modification, QoS flow
++ * release): the SMF updates the N4 session only after the 5G-AN has
++ * released the QoS flow (step 12, after the N2 response of step 4-11).
++ *
++ * Build the PFCP Session Modification Request (Remove PDR/FAR/QER/URR of
++ * every QoS flow in sess->qos_flow_to_modify_list) now, but hold it with a
++ * delayed commit. smf_5gc_pfcp_commit_qos_flow_release() transmits it as
++ * soon as the N2 PDU Session Resource Modify Response is received; if it
++ * never arrives, the delayed-commit timer ('duration') sends it anyway.
++ */
++int smf_5gc_pfcp_send_qos_flow_release_after_an(
++        smf_sess_t *sess, uint64_t flags, ogs_time_t duration)
++{
++    int rv;
++    ogs_pfcp_xact_t *xact = NULL;
++    smf_bearer_t *qos_flow = NULL;
++
++    ogs_assert(sess);
++    ogs_assert(flags & OGS_PFCP_MODIFY_REMOVE);
++    ogs_assert(duration);
++
++    xact = ogs_pfcp_xact_local_create(
++            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
++    if (!xact) {
++        ogs_error("ogs_pfcp_xact_local_create() failed");
++        return OGS_ERROR;
++    }
++
++    xact->local_seid = sess->smf_n4_seid;
++    xact->modify_flags =
++        flags | OGS_PFCP_MODIFY_SESSION | OGS_PFCP_MODIFY_AN_RELEASED;
++
++    ogs_list_for_each_entry(
++            &sess->qos_flow_to_modify_list, qos_flow, to_modify_node)
++        qos_flow->release_xact_id = xact->id;
++
++    rv = smf_pfcp_send_modify_list(
++            sess, smf_n4_build_qos_flow_to_modify_list, xact, duration);
++    ogs_expect(rv == OGS_OK);
++
++    return rv;
++}
++
++static ogs_pfcp_xact_t *qos_flow_release_xact(
++        smf_sess_t *sess, smf_bearer_t *qos_flow)
++{
++    ogs_pfcp_xact_t *xact = NULL;
++
++    ogs_assert(sess);
++    ogs_assert(qos_flow);
++
++    if (!SMF_QOS_FLOW_RELEASE_PENDING(qos_flow))
++        return NULL;
++
++    xact = ogs_pfcp_xact_find_by_id(qos_flow->release_xact_id);
++    if (!xact ||
++        xact->local_seid != sess->smf_n4_seid ||
++        (xact->modify_flags & OGS_PFCP_MODIFY_AN_RELEASED) == 0)
++        return NULL;
++
++    /* Still held by the delayed commit, i.e. not transmitted yet */
++    if (!xact->tm_delayed_commit || !xact->tm_delayed_commit->running)
++        return NULL;
++
++    return xact;
++}
++
++/* N2 PDU Session Resource Modify Response (QoS flow release) received */
++void smf_5gc_pfcp_commit_qos_flow_release(smf_sess_t *sess)
++{
++    smf_bearer_t *qos_flow = NULL;
++    ogs_pfcp_xact_t *xact = NULL;
++
++    ogs_assert(sess);
++
++    ogs_list_for_each(&sess->bearer_list, qos_flow) {
++        xact = qos_flow_release_xact(sess, qos_flow);
++        if (!xact)
++            continue;
++
++        ogs_debug("Commit deferred N4 QoS flow release [QFI:%d]",
++                qos_flow->qfi);
++        ogs_timer_stop(xact->tm_delayed_commit);
++        ogs_expect(OGS_OK == ogs_pfcp_xact_commit(xact));
++    }
++}
++
++/* Drop a deferred N4 release that has not been transmitted yet */
++void smf_5gc_pfcp_cancel_qos_flow_release(
++        smf_sess_t *sess, smf_bearer_t *qos_flow)
++{
++    ogs_pfcp_xact_t *xact = NULL;
++
++    ogs_assert(sess);
++    ogs_assert(qos_flow);
++
++    xact = qos_flow_release_xact(sess, qos_flow);
++    if (xact)
++        ogs_pfcp_xact_delete(xact);
++
++    qos_flow->release_xact_id = OGS_INVALID_POOL_ID;
++}
++
+ int smf_5gc_pfcp_send_session_deletion_request(
+         smf_sess_t *sess, ogs_sbi_stream_t *stream, int trigger)
+ {
+diff --git a/src/smf/pfcp-path.h b/src/smf/pfcp-path.h
+index 9c1a0c346..8839eea31 100644
+--- a/src/smf/pfcp-path.h
++++ b/src/smf/pfcp-path.h
+@@ -43,6 +43,11 @@ int smf_5gc_pfcp_send_all_pdr_modification_request(
+ int smf_5gc_pfcp_send_qos_flow_list_modification_request(
+         smf_sess_t *sess, ogs_sbi_stream_t *stream,
+         uint64_t flags, ogs_time_t duration);
++int smf_5gc_pfcp_send_qos_flow_release_after_an(
++        smf_sess_t *sess, uint64_t flags, ogs_time_t duration);
++void smf_5gc_pfcp_commit_qos_flow_release(smf_sess_t *sess);
++void smf_5gc_pfcp_cancel_qos_flow_release(
++        smf_sess_t *sess, smf_bearer_t *qos_flow);
+ int smf_5gc_pfcp_send_one_qos_flow_modification_request(
+         smf_bearer_t *qos_flow, ogs_sbi_stream_t *stream,
+         uint64_t flags, ogs_time_t duration);

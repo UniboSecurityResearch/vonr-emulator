@@ -1,0 +1,57 @@
+Kathara lab 5G-MCPTT - PyHSS 1.0.2: public service identities in the Location Information Answer
+
+The LIR of the I-CSCF only located subscribers: a PSI (e.g. sip:mcptt-cf@<MCX domain>) was
+looked up as an MSISDN and answered with DIAMETER_ERROR_USER_UNKNOWN. The HSS now keeps the
+PSIs hosted by an AS (hss.psi in config.yaml: distinct PSIs and wildcarded PSIs, TS 23.003
+clause 13.5) and answers the LIR with the name of the AS in Server-Name (PSI direct routing,
+TS 23.228 clause 5.4.12, TS 29.228 clause 6.1.4.1), so the I-CSCF forwards the request there.
+
+--- a/lib/diameter.py
++++ b/lib/diameter.py
+@@ -6,6 +6,7 @@
+ import os
+ import random
+ import ipaddress
++import re
+ import jinja2
+ from database import Database, ROAMING_NETWORK, ROAMING_RULE
+ from messaging import RedisMessaging
+@@ -2497,6 +2498,17 @@
+         response = self.generate_diameter_packet("01", "40", 301, 16777216, packet_vars['hop-by-hop-identifier'], packet_vars['end-to-end-identifier'], avp)     #Generate Diameter packet
+         return response    
+ 
++    # 5G-MCPTT: AS hosting a public service identity (TS 23.228 clause 5.4.12, TS 29.228 clause 6.1.4.1:
++    # PSI direct routing), from hss.psi in config.yaml: a list of {identity: <SIP URI>, as: <SIP URI>}
++    # (distinct PSI) or {wildcard: <regular expression>, as: <SIP URI>} (wildcarded PSI, TS 23.003
++    # clause 13.5). None if public_identity is not a PSI.
++    def Get_PSI_AS(self, public_identity):
++        for psi in self.config['hss'].get('psi') or []:
++            if psi.get('identity') == public_identity or \
++                    ('wildcard' in psi and re.fullmatch(psi['wildcard'], public_identity)):
++                return psi['as']
++        return None
++
+     #3GPP Cx Location Information Answer
+     def Answer_16777216_302(self, packet_vars, avps):
+         avp = ''                                                                                    #Initiate empty var AVP                                                                                           #Session-ID
+@@ -2506,7 +2518,19 @@
+         avp += self.generate_avp(296, 40, self.OriginRealm)
+         avp += self.generate_avp(277, 40, "00000001")                                                    #Auth Session State
+         avp += self.generate_avp(260, 40, "0000010a4000000c000028af000001024000000c01000000")            #Vendor-Specific-Application-ID for Cx
+-        
++
++        # 5G-MCPTT: a PSI hosted by an AS: Server-Name is the AS, the I-CSCF forwards the request there
++        try:
++            public_identity = binascii.unhexlify(self.get_avp_data(avps, 601)[0]).decode('utf-8')
++        except Exception:
++            public_identity = ''
++        psi_as = self.Get_PSI_AS(public_identity)
++        if psi_as:
++            self.logTool.log(service='HSS', level='debug', message="LIR for the PSI " + public_identity + " hosted by " + psi_as, redisClient=self.redisMessaging)
++            avp += self.generate_vendor_avp(602, "c0", 10415, str(binascii.hexlify(str.encode(psi_as)),'ascii'))
++            avp += self.generate_avp(268, 40, "000007d1")                                               #DIAMETER_SUCCESS
++            return self.generate_diameter_packet("01", "40", 302, 16777216, packet_vars['hop-by-hop-identifier'], packet_vars['end-to-end-identifier'], avp)
++
+         try:
+             self.logTool.log(service='HSS', level='debug', message="Checking if username present", redisClient=self.redisMessaging)
+             username = self.get_avp_data(avps, 601)[0] 

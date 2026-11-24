@@ -1,4 +1,4 @@
-"""Tests of the 5G-roaming lab: the Python code of py/ and of scripts/ (pytest, run by make check)."""
+"""Tests of the 5G-sip lab: the Python code of py/ and of scripts/ (pytest, run by make check)."""
 import os
 import sys
 

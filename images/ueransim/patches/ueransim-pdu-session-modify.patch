@@ -1,0 +1,460 @@
+diff --git a/src/gnb/gtp/task.cpp b/src/gnb/gtp/task.cpp
+index 7d3d414a..53e7f458 100644
+--- a/src/gnb/gtp/task.cpp
++++ b/src/gnb/gtp/task.cpp
+@@ -15,6 +15,9 @@
+ 
+ #include <asn/ngap/ASN_NGAP_QosFlowSetupRequestItem.h>
+ 
++#include <cstring>
++#include <string>
++
+ namespace nr::gnb
+ {
+ 
+@@ -178,6 +181,39 @@ void GtpTask::handleUeContextDelete(int ueId)
+     m_ueContexts.erase(ueId);
+ }
+ 
++/*
++ * 5G-MCPTT: key of an IPv4 flow (protocol, addresses, ports) used for the reflective
++ * mapping of the QFI: a downlink flow received from the UPF with a QFI other than the
++ * default one (e.g. the 5QI 1 voice flow added with the PDU Session Resource Modify) makes
++ * the uplink packets of the reverse flow be marked with the same QFI. In 5G this
++ * classification is up to the UE (QoS rules / Reflective QoS, TS 23.501 clause 5.7.5); the
++ * simulated radio link of UERANSIM does not carry the QFI, so the gNB does it.
++ */
++static bool MakeFlowKey(uint64_t sessionInd, const uint8_t *data, size_t len, bool reverse, std::string &key)
++{
++    if (len < 20 || ((data[0] >> 4) & 0xF) != 4)
++        return false;
++    size_t ihl = static_cast<size_t>(data[0] & 0x0F) * 4;
++    uint8_t proto = data[9];
++    uint32_t src, dst;
++    std::memcpy(&src, data + 12, 4);
++    std::memcpy(&dst, data + 16, 4);
++    uint32_t sport = 0, dport = 0;
++    if ((proto == 6 || proto == 17) && len >= ihl + 4)
++    {
++        sport = (static_cast<uint32_t>(data[ihl]) << 8) | data[ihl + 1];
++        dport = (static_cast<uint32_t>(data[ihl + 2]) << 8) | data[ihl + 3];
++    }
++    if (reverse)
++    {
++        std::swap(src, dst);
++        std::swap(sport, dport);
++    }
++    key = std::to_string(sessionInd) + "/" + std::to_string(proto) + "/" + std::to_string(src) + ":" +
++          std::to_string(sport) + ">" + std::to_string(dst) + ":" + std::to_string(dport);
++    return true;
++}
++
+ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+ {
+     const uint8_t *data = pdu.data();
+@@ -204,8 +240,17 @@ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+         gtp.teid = pduSession->upTunnel.teid;
+ 
+         auto ul = std::make_unique<gtp::UlPduSessionInformation>();
+-        // TODO: currently using first QSI
++        // Default QFI: first flow of the session; 5G-MCPTT: QFI learnt from the downlink if present
+         ul->qfi = static_cast<int>(pduSession->qosFlows->list.array[0]->qosFlowIdentifier);
++        {
++            std::string key;
++            if (MakeFlowKey(sessionInd, gtp.payload.data(), gtp.payload.length(), false, key))
++            {
++                auto it = m_reflectiveQfi.find(key);
++                if (it != m_reflectiveQfi.end())
++                    ul->qfi = it->second;
++            }
++        }
+ 
+         auto cont = std::make_unique<gtp::PduSessionContainerExtHeader>();
+         cont->pduSessionInformation = std::move(ul);
+@@ -237,6 +282,37 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+         return;
+     }
+ 
++    // 5G-MCPTT: store the QFI of the non-default downlink flows for the uplink
++    if (m_pduSessions.count(sessionInd))
++    {
++        for (auto &ext : gtp->extHeaders)
++        {
++            if (!ext || ext->type != gtp::ExtHeaderType::PduSessionContainerExtHeader)
++                continue;
++            auto *cont = reinterpret_cast<gtp::PduSessionContainerExtHeader *>(ext.get());
++            if (!cont->pduSessionInformation ||
++                cont->pduSessionInformation->pduType != gtp::PduSessionInformation::PDU_TYPE_DL)
++                continue;
++            int qfi = reinterpret_cast<gtp::DlPduSessionInformation *>(cont->pduSessionInformation.get())->qfi;
++            int defaultQfi =
++                static_cast<int>(m_pduSessions[sessionInd]->qosFlows->list.array[0]->qosFlowIdentifier);
++            std::string key;
++            if (MakeFlowKey(sessionInd, gtp->payload.data(), gtp->payload.length(), true, key))
++            {
++                if (qfi != defaultQfi)
++                {
++                    if (m_reflectiveQfi.size() > 4096)
++                        m_reflectiveQfi.clear();
++                    if (!m_reflectiveQfi.count(key))
++                        m_logger->info("Reflective QFI[%d] for uplink flow %s", qfi, key.c_str());
++                    m_reflectiveQfi[key] = qfi;
++                }
++                else
++                    m_reflectiveQfi.erase(key);
++            }
++        }
++    }
++
+     if (m_rateLimiter->allowDownlinkPacket(sessionInd, gtp->payload.length()))
+     {
+         auto w = std::make_unique<NmGnbGtpToRls>(NmGnbGtpToRls::DATA_PDU_DELIVERY);
+diff --git a/src/gnb/gtp/task.hpp b/src/gnb/gtp/task.hpp
+index 9ab57002..b4df86e5 100644
+--- a/src/gnb/gtp/task.hpp
++++ b/src/gnb/gtp/task.hpp
+@@ -11,6 +11,7 @@
+ #include "utils.hpp"
+ 
+ #include <memory>
++#include <string>
+ #include <thread>
+ #include <unordered_map>
+ #include <vector>
+@@ -34,6 +35,8 @@ class GtpTask : public NtsTask
+     std::unique_ptr<IRateLimiter> m_rateLimiter;
+     std::unordered_map<uint64_t, std::unique_ptr<PduSessionResource>> m_pduSessions;
+     PduSessionTree m_sessionTree;
++    // 5G-MCPTT: QFI learnt from the downlink for each IP flow (simplified reflective mapping)
++    std::unordered_map<std::string, int> m_reflectiveQfi;
+ 
+     friend class GnbCmdHandler;
+ 
+diff --git a/src/gnb/ngap/session.cpp b/src/gnb/ngap/session.cpp
+index 31daa4e2..9ece0acb 100644
+--- a/src/gnb/ngap/session.cpp
++++ b/src/gnb/ngap/session.cpp
+@@ -36,6 +36,21 @@
+ #include <asn/ngap/ASN_NGAP_QosFlowPerTNLInformationList.h>
+ #include <asn/ngap/ASN_NGAP_QosFlowSetupRequestItem.h>
+ #include <asn/ngap/ASN_NGAP_QosFlowSetupRequestList.h>
++#include <asn/ngap/ASN_NGAP_NonDynamic5QIDescriptor.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyItemModReq.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyItemModRes.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyRequest.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyRequestTransfer.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyResponse.h>
++#include <asn/ngap/ASN_NGAP_PDUSessionResourceModifyResponseTransfer.h>
++#include <asn/ngap/ASN_NGAP_QosCharacteristics.h>
++#include <asn/ngap/ASN_NGAP_QosFlowAddOrModifyRequestItem.h>
++#include <asn/ngap/ASN_NGAP_QosFlowAddOrModifyRequestList.h>
++#include <asn/ngap/ASN_NGAP_QosFlowAddOrModifyResponseItem.h>
++#include <asn/ngap/ASN_NGAP_QosFlowAddOrModifyResponseList.h>
++#include <asn/ngap/ASN_NGAP_QosFlowLevelQosParameters.h>
++#include <asn/ngap/ASN_NGAP_QosFlowListWithCause.h>
++#include <asn/ngap/ASN_NGAP_QosFlowWithCauseItem.h>
+ 
+ namespace nr::gnb
+ {
+@@ -313,4 +328,106 @@ void NgapTask::receiveSessionResourceReleaseCommand(int amfId, ASN_NGAP_PDUSessi
+     m_logger->info("PDU session resource(s) released for UE[%d] count[%d]", ue->ctxId, static_cast<int>(psIds.size()));
+ }
+ 
++/*
++ * 5G-MCPTT: PDU Session Resource Modify (TS 38.413 clause 8.2.3), not handled by UERANSIM.
++ * Used by the SMF to add dedicated QoS flows (e.g. VoNR 5QI 1 voice requested by the
++ * P-CSCF via N5). The gNB forwards the NAS (PDU Session Modification Command) to the UE and
++ * confirms the added or modified flows to the AMF. The QFI used in uplink for each IP flow
++ * is learnt from the downlink in the GTP task (simplified reflective mapping).
++ */
++void NgapTask::receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessionResourceModifyRequest *msg)
++{
++    auto *ue = findUeByNgapIdPair(amfId, ngap_utils::FindNgapIdPair(msg));
++    if (ue == nullptr)
++        return;
++
++    std::vector<ASN_NGAP_PDUSessionResourceModifyItemModRes *> successList;
++
++    auto *ieList = asn::ngap::GetProtocolIe(msg, ASN_NGAP_ProtocolIE_ID_id_PDUSessionResourceModifyListModReq);
++    if (ieList)
++    {
++        auto &list = ieList->PDUSessionResourceModifyListModReq.list;
++        for (int i = 0; i < list.count; i++)
++        {
++            auto &item = list.array[i];
++            int psi = static_cast<int>(item->pDUSessionID);
++
++            auto *resTr = asn::New<ASN_NGAP_PDUSessionResourceModifyResponseTransfer>();
++            std::string flowsLog;
++
++            auto *transfer = ngap_encode::Decode<ASN_NGAP_PDUSessionResourceModifyRequestTransfer>(
++                asn_DEF_ASN_NGAP_PDUSessionResourceModifyRequestTransfer, item->pDUSessionResourceModifyRequestTransfer);
++            if (transfer == nullptr)
++            {
++                m_logger->err("Unable to decode a PDU session resource modify request transfer for PSI[%d]", psi);
++            }
++            else
++            {
++                auto *ie = asn::ngap::GetProtocolIe(transfer, ASN_NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList);
++                if (ie && ie->QosFlowAddOrModifyRequestList.list.count > 0)
++                {
++                    resTr->qosFlowAddOrModifyResponseList = asn::New<ASN_NGAP_QosFlowAddOrModifyResponseList>();
++                    auto &qList = ie->QosFlowAddOrModifyRequestList.list;
++                    for (int q = 0; q < qList.count; q++)
++                    {
++                        auto *qItem = qList.array[q];
++                        auto *rItem = asn::New<ASN_NGAP_QosFlowAddOrModifyResponseItem>();
++                        rItem->qosFlowIdentifier = qItem->qosFlowIdentifier;
++                        asn::SequenceAdd(*resTr->qosFlowAddOrModifyResponseList, rItem);
++
++                        long fiveQi = -1;
++                        auto *params = qItem->qosFlowLevelQosParameters;
++                        if (params && params->qosCharacteristics.present == ASN_NGAP_QosCharacteristics_PR_nonDynamic5QI &&
++                            params->qosCharacteristics.choice.nonDynamic5QI)
++                            fiveQi = params->qosCharacteristics.choice.nonDynamic5QI->fiveQI;
++
++                        flowsLog += " QFI[" + std::to_string(qItem->qosFlowIdentifier) + "] 5QI[" +
++                                    (fiveQi >= 0 ? std::to_string(fiveQi) : std::string("?")) + "]";
++                    }
++                }
++                auto *ieRel = asn::ngap::GetProtocolIe(transfer, ASN_NGAP_ProtocolIE_ID_id_QosFlowToReleaseList);
++                if (ieRel)
++                {
++                    auto &rList = ieRel->QosFlowListWithCause.list;
++                    for (int r = 0; r < rList.count; r++)
++                        flowsLog += " released QFI[" + std::to_string(rList.array[r]->qosFlowIdentifier) + "]";
++                }
++                asn::Free(asn_DEF_ASN_NGAP_PDUSessionResourceModifyRequestTransfer, transfer);
++            }
++
++            if (item->nAS_PDU)
++                deliverDownlinkNas(ue->ctxId, asn::GetOctetString(*item->nAS_PDU));
++
++            OctetString encodedTr =
++                ngap_encode::EncodeS(asn_DEF_ASN_NGAP_PDUSessionResourceModifyResponseTransfer, resTr);
++            asn::Free(asn_DEF_ASN_NGAP_PDUSessionResourceModifyResponseTransfer, resTr);
++            if (encodedTr.length() == 0)
++                throw std::runtime_error("PDUSessionResourceModifyResponseTransfer encoding failed");
++
++            auto *res = asn::New<ASN_NGAP_PDUSessionResourceModifyItemModRes>();
++            res->pDUSessionID = static_cast<ASN_NGAP_PDUSessionID_t>(psi);
++            asn::SetOctetString(res->pDUSessionResourceModifyResponseTransfer, encodedTr);
++            successList.push_back(res);
++
++            m_logger->info("PDU session resource modified for UE[%d] PSI[%d]:%s", ue->ctxId, psi,
++                           flowsLog.empty() ? " (no QoS flow change)" : flowsLog.c_str());
++        }
++    }
++
++    std::vector<ASN_NGAP_PDUSessionResourceModifyResponseIEs *> responseIes;
++    if (!successList.empty())
++    {
++        auto *ie = asn::New<ASN_NGAP_PDUSessionResourceModifyResponseIEs>();
++        ie->id = ASN_NGAP_ProtocolIE_ID_id_PDUSessionResourceModifyListModRes;
++        ie->criticality = ASN_NGAP_Criticality_ignore;
++        ie->value.present = ASN_NGAP_PDUSessionResourceModifyResponseIEs__value_PR_PDUSessionResourceModifyListModRes;
++        for (auto &item : successList)
++            asn::SequenceAdd(ie->value.choice.PDUSessionResourceModifyListModRes, item);
++        responseIes.push_back(ie);
++    }
++
++    auto *respPdu = asn::ngap::NewMessagePdu<ASN_NGAP_PDUSessionResourceModifyResponse>(responseIes);
++    sendNgapUeAssociated(ue->ctxId, respPdu);
++}
++
+ } // namespace nr::gnb
+\ No newline at end of file
+diff --git a/src/gnb/ngap/task.hpp b/src/gnb/ngap/task.hpp
+index 7d365f98..a10dacbb 100644
+--- a/src/gnb/ngap/task.hpp
++++ b/src/gnb/ngap/task.hpp
+@@ -33,6 +33,7 @@ extern "C"
+     struct ASN_NGAP_OverloadStart;
+     struct ASN_NGAP_OverloadStop;
+     struct ASN_NGAP_PDUSessionResourceReleaseCommand;
++    struct ASN_NGAP_PDUSessionResourceModifyRequest;
+     struct ASN_NGAP_Paging;
+ }
+ 
+@@ -109,6 +110,7 @@ class NgapTask : public NtsTask
+     /* PDU session management */
+     void receiveSessionResourceSetupRequest(int amfId, ASN_NGAP_PDUSessionResourceSetupRequest *msg);
+     void receiveSessionResourceReleaseCommand(int amfId, ASN_NGAP_PDUSessionResourceReleaseCommand *msg);
++    void receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessionResourceModifyRequest *msg);
+     std::optional<NgapCause> setupPduSessionResource(NgapUeContext *ue, PduSessionResource *resource);
+ 
+     /* UE context management */
+diff --git a/src/gnb/ngap/transport.cpp b/src/gnb/ngap/transport.cpp
+index 39a48738..919d3e75 100644
+--- a/src/gnb/ngap/transport.cpp
++++ b/src/gnb/ngap/transport.cpp
+@@ -289,6 +289,9 @@ void NgapTask::handleSctpMessage(int amfId, uint16_t stream, const UniqueBuffer
+         case ASN_NGAP_InitiatingMessage__value_PR_PDUSessionResourceReleaseCommand:
+             receiveSessionResourceReleaseCommand(amf->ctxId, &value.choice.PDUSessionResourceReleaseCommand);
+             break;
++        case ASN_NGAP_InitiatingMessage__value_PR_PDUSessionResourceModifyRequest:
++            receiveSessionResourceModifyRequest(amf->ctxId, &value.choice.PDUSessionResourceModifyRequest);
++            break;
+         case ASN_NGAP_InitiatingMessage__value_PR_Paging:
+             receivePaging(amf->ctxId, &value.choice.Paging);
+             break;
+diff --git a/src/ue/nas/sm/modification.cpp b/src/ue/nas/sm/modification.cpp
+new file mode 100644
+index 00000000..b954cc6a
+--- /dev/null
++++ b/src/ue/nas/sm/modification.cpp
+@@ -0,0 +1,126 @@
++//
++// This file is a part of UERANSIM open source project.
++// Copyright (c) 2021 ALİ GÜNGÖR.
++//
++// The software and all associated files are licensed under GPL-3.0
++// and subject to the terms and conditions defined in LICENSE file.
++//
++// 5G-MCPTT: network-initiated PDU Session Modification procedure
++// (TS 24.501 clause 6.3.2), not handled by UERANSIM v3.2.6. The SMF uses it to
++// add dedicated QoS flows, e.g. the 5QI 1 voice flow requested by the P-CSCF
++// via N5 during a VoNR call.
++//
++
++#include "sm.hpp"
++
++#include <lib/nas/utils.hpp>
++#include <ue/nas/mm/mm.hpp>
++
++namespace nr::ue
++{
++
++/* QoS rules (TS 24.501 clause 9.11.4.13): id (1), length (2), operation/DQR/no. of filters (1), ...
++ * "create" rules are added, "delete" rules remove the rule with the same id. */
++static void ApplyQosRules(OctetString &stored, const OctetString &update)
++{
++    auto rules = [](const OctetString &data) {
++        std::vector<std::pair<int, OctetString>> out;
++        int i = 0;
++        while (i + 3 <= data.length())
++        {
++            int len = (data.getI(i + 1) << 8) | data.getI(i + 2);
++            if (i + 3 + len > data.length())
++                break;
++            out.emplace_back(data.getI(i), data.subCopy(i, 3 + len));
++            i += 3 + len;
++        }
++        return out;
++    };
++    auto current = rules(stored);
++    for (auto &[id, rule] : rules(update))
++    {
++        int op = rule.length() > 3 ? (rule.getI(3) >> 5) & 0b111 : 0;
++        for (auto it = current.begin(); it != current.end();)
++            it = (it->first == id) ? current.erase(it) : it + 1;
++        if (op != static_cast<int>(nas::EQoSOperationCode::DELETE_EXISTING))
++            current.emplace_back(id, rule.copy());
++    }
++    OctetString merged;
++    for (auto &r : current)
++        merged.append(r.second);
++    stored = std::move(merged);
++}
++
++static std::string DescribeQosFlows(const nas::IEQoSFlowDescriptions &descriptions)
++{
++    std::string out;
++    for (auto &desc : descriptions.list)
++    {
++        out += (desc.opCode == nas::EQoSOperationCode::DELETE_EXISTING ? " released QFI[" : " QFI[") +
++               std::to_string(desc.qfi) + "]";
++        for (auto &param : desc.parameterList)
++        {
++            // parameter 0x01 = 5QI (TS 24.501 table 9.11.4.12.1)
++            if (param && param->identifier == 0x01 && param->content.length() > 0)
++                out += " 5QI[" + std::to_string(param->content.getI(0)) + "]";
++        }
++    }
++    return out;
++}
++
++void NasSm::receiveModificationCommand(const nas::PduSessionModificationCommand &msg)
++{
++    m_logger->debug("PDU Session Modification Command received");
++
++    int psi = msg.pduSessionId;
++    if (psi < PduSession::MIN_ID || psi > PduSession::MAX_ID || m_pduSessions[psi]->psState != EPsState::ACTIVE)
++    {
++        m_logger->err("PDU Session Modification Command for inactive PSI[%d]", psi);
++
++        nas::PduSessionModificationCommandReject reject;
++        reject.pti = msg.pti;
++        reject.pduSessionId = psi;
++        reject.smCause.value = nas::ESmCause::INVALID_PDU_SESSION_IDENTITY;
++        sendSmMessage(psi, reject);
++        return;
++    }
++
++    auto &pduSession = m_pduSessions[psi];
++
++    if (msg.sessionAmbr.has_value())
++        pduSession->sessionAmbr = nas::utils::DeepCopyIe(*msg.sessionAmbr);
++
++    if (msg.authorizedQoSRules.has_value())
++    {
++        if (!pduSession->authorizedQoSRules.has_value())
++            pduSession->authorizedQoSRules = nas::IEQoSRules{};
++        ApplyQosRules(pduSession->authorizedQoSRules->data, msg.authorizedQoSRules->data);
++    }
++
++    std::string flows;
++    if (msg.authorizedQoSFlowDescriptions.has_value())
++    {
++        flows = DescribeQosFlows(*msg.authorizedQoSFlowDescriptions);
++        auto copy = nas::utils::DeepCopyIe(*msg.authorizedQoSFlowDescriptions);
++        if (!pduSession->authorizedQoSFlowDescriptions.has_value())
++            pduSession->authorizedQoSFlowDescriptions = nas::IEQoSFlowDescriptions{};
++        auto &stored = pduSession->authorizedQoSFlowDescriptions->list;
++        for (auto &desc : copy.list)
++        {
++            for (auto it = stored.begin(); it != stored.end();)
++                it = (it->qfi == desc.qfi) ? stored.erase(it) : it + 1;
++            if (desc.opCode != nas::EQoSOperationCode::DELETE_EXISTING)
++                stored.push_back(std::move(desc));
++        }
++    }
++
++    nas::PduSessionModificationComplete complete;
++    complete.pti = msg.pti;
++    complete.pduSessionId = psi;
++    sendSmMessage(psi, complete);
++
++    m_logger->info("PDU Session modification is successful PSI[%d]%s", psi,
++                   flows.empty() ? "" : (" QoS flow(s):" + flows).c_str());
++}
++
++} // namespace nr::ue
+diff --git a/src/ue/nas/sm/sm.hpp b/src/ue/nas/sm/sm.hpp
+index ab9a3bde..435a1201 100644
+--- a/src/ue/nas/sm/sm.hpp
++++ b/src/ue/nas/sm/sm.hpp
+@@ -79,6 +79,9 @@ class NasSm
+     void receiveReleaseReject(const nas::PduSessionReleaseReject &msg);
+     void receiveReleaseCommand(const nas::PduSessionReleaseCommand &msg);
+ 
++    /* Modification (5G-MCPTT) */
++    void receiveModificationCommand(const nas::PduSessionModificationCommand &msg);
++
+   private: /* Timer */
+     std::unique_ptr<UeTimer> newTransactionTimer(int code);
+     void onTimerExpire(UeTimer &timer);
+diff --git a/src/ue/nas/sm/transport.cpp b/src/ue/nas/sm/transport.cpp
+index 1671bab0..bd366bd9 100644
+--- a/src/ue/nas/sm/transport.cpp
++++ b/src/ue/nas/sm/transport.cpp
+@@ -103,6 +103,9 @@ void NasSm::receiveSmMessage(const nas::SmMessage &msg)
+     case nas::EMessageType::PDU_SESSION_RELEASE_COMMAND:
+         receiveReleaseCommand((const nas::PduSessionReleaseCommand &)msg);
+         break;
++    case nas::EMessageType::PDU_SESSION_MODIFICATION_COMMAND:
++        receiveModificationCommand((const nas::PduSessionModificationCommand &)msg);
++        break;
+     case nas::EMessageType::FIVEG_SM_STATUS:
+         receiveSmStatus((const nas::FiveGSmStatus &)msg);
+         break;

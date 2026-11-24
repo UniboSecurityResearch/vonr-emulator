@@ -13,7 +13,7 @@
                            of its role script) and, when its role runs Python, the code of py/ in /opt/lab/py
 
 Run it after changing the topology, a role script, a configuration or the Python code (`make lab` does it). The
-files above lab/<device>/ are committed; the device folders are not (5g-roaming start writes them again).
+files above lab/<device>/ are committed; the device folders are not (5g-sip start writes them again).
 Usage: scripts/genlab.py [--check | --devices]   --check: exit 1 if the committed files differ from the generated
                                                  ones; --devices: only the device folders
 """
@@ -137,8 +137,8 @@ def quote(v):
 
 
 def lab_conf():
-    out = [f"# 5G-roaming: Kathara lab ({HEADER})",
-           'LAB_NAME="5G-roaming: multi-operator 5G SA + IMS (Open5GS, OpenSIPS, PyHSS, UERANSIM)"',
+    out = [f"# 5G-sip: Kathara lab ({HEADER})",
+           'LAB_NAME="5G-sip: multi-operator 5G SA + IMS (Open5GS, OpenSIPS, PyHSS, UERANSIM)"',
            'LAB_DESCRIPTION="Operators with their own 5G SA core, RAN and IMS core, interconnected through their '
            'IBCFs on an IPX network: generator of SIP-IMS signalling with injected anomalies"',
            "LAB_VERSION=0.1", 'LAB_AUTHOR="Lorenzo Rinieri"', "LAB_EMAIL=lorenzo.rinieri@unibo.it", ""]

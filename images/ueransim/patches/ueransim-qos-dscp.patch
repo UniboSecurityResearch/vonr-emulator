@@ -1,0 +1,586 @@
+diff --git a/src/gnb/gtp/task.cpp b/src/gnb/gtp/task.cpp
+index 53e7f458..58a05d6b 100644
+--- a/src/gnb/gtp/task.cpp
++++ b/src/gnb/gtp/task.cpp
+@@ -13,6 +13,9 @@
+ #include <utils/constants.hpp>
+ #include <utils/libc_error.hpp>
+ 
++#include <asn/ngap/ASN_NGAP_NonDynamic5QIDescriptor.h>
++#include <asn/ngap/ASN_NGAP_QosCharacteristics.h>
++#include <asn/ngap/ASN_NGAP_QosFlowLevelQosParameters.h>
+ #include <asn/ngap/ASN_NGAP_QosFlowSetupRequestItem.h>
+ 
+ #include <cstring>
+@@ -77,6 +80,10 @@ void GtpTask::onLoop()
+             handleSessionRelease(w.ueId, w.psi);
+             break;
+         }
++        case NmGnbNgapToGtp::QOS_FLOW_UPDATE: {
++            handleQosFlowUpdate(w.ueId, w.psi, w.qfi, w.fiveQi, w.release);
++            break;
++        }
+         }
+         break;
+     }
+@@ -124,6 +131,20 @@ void GtpTask::handleSessionCreate(PduSessionResource *session)
+ 
+     m_sessionTree.insert(sessionInd, session->downTunnel.teid);
+ 
++    // 5G-MCPTT: 5QI of the session's flows (e.g. 9 internet, 5 ims)
++    auto &flows = m_flow5qi[sessionInd];
++    flows.clear();
++    if (session->qosFlows)
++    {
++        for (int i = 0; i < session->qosFlows->list.count; i++)
++        {
++            auto *item = session->qosFlows->list.array[i];
++            auto &ch = item->qosFlowLevelQosParameters.qosCharacteristics;
++            if (ch.present == ASN_NGAP_QosCharacteristics_PR_nonDynamic5QI && ch.choice.nonDynamic5QI)
++                flows[static_cast<int>(item->qosFlowIdentifier)] = static_cast<int>(ch.choice.nonDynamic5QI->fiveQI);
++        }
++    }
++
+     updateAmbrForUe(session->ueId);
+     updateAmbrForSession(sessionInd);
+ }
+@@ -147,6 +168,8 @@ void GtpTask::handleSessionRelease(int ueId, int psi)
+     {
+         uint32_t teid = m_pduSessions[sessionInd]->downTunnel.teid;
+         m_pduSessions.erase(sessionInd);
++        m_flow5qi.erase(sessionInd);
++        forgetReflectiveQfi(sessionInd, -1);
+ 
+         // And remove from the tree
+         m_sessionTree.remove(sessionInd, teid);
+@@ -168,6 +191,8 @@ void GtpTask::handleUeContextDelete(int ueId)
+         // And remove from PDU session table
+         uint32_t teid = m_pduSessions[session]->downTunnel.teid;
+         m_pduSessions.erase(session);
++        m_flow5qi.erase(session);
++        forgetReflectiveQfi(session, -1);
+ 
+         // And remove from the tree
+         m_sessionTree.remove(session, teid);
+@@ -181,6 +206,82 @@ void GtpTask::handleUeContextDelete(int ueId)
+     m_ueContexts.erase(ueId);
+ }
+ 
++/*
++ * 5G-MCPTT: per-5QI scheduling on the simulated radio. Every user packet leaves the gNB
++ * (RLS towards the UE in downlink, GTP-U towards the UPF in uplink) with the DSCP of the 5QI
++ * of its QoS flow; scripts/radio-qos.sh configures on the gNB interface a priority
++ * scheduler (tc) with the capacity of the cell. 5QI -> DSCP mapping (TS 23.501 table
++ * 5.7.4-1, grouped by priority as in the operators' GSMA IR.34 mappings):
++ *   GBR voice/MCPTT (1, 65, 66, 67)          -> EF   (46)
++ *   GBR video/interactive (2, 3, 4, 71-76)   -> AF41 (34)
++ *   IMS/MC signalling (5, 69, 70)            -> CS5  (40)
++ *   others (6, 7, 8, 9, 79, 80, ...)         -> best effort (0)
++ */
++static int DscpOf5qi(int fiveQi)
++{
++    switch (fiveQi)
++    {
++    case 1:
++    case 65:
++    case 66:
++    case 67:
++        return 46;
++    case 2:
++    case 3:
++    case 4:
++    case 71:
++    case 72:
++    case 73:
++    case 74:
++    case 75:
++    case 76:
++        return 34;
++    case 5:
++    case 69:
++    case 70:
++        return 40;
++    default:
++        return 0;
++    }
++}
++
++// Removes the reflective mappings of the session: all of them (qfi < 0) or only those to qfi
++void GtpTask::forgetReflectiveQfi(uint64_t sessionInd, int qfi)
++{
++    std::string prefix = std::to_string(sessionInd) + "/";
++    for (auto it = m_reflectiveQfi.begin(); it != m_reflectiveQfi.end();)
++    {
++        if (it->first.compare(0, prefix.size(), prefix) == 0 && (qfi < 0 || it->second == qfi))
++            it = m_reflectiveQfi.erase(it);
++        else
++            ++it;
++    }
++}
++
++int GtpTask::tosOf(uint64_t sessionInd, int qfi)
++{
++    auto s = m_flow5qi.find(sessionInd);
++    if (s == m_flow5qi.end())
++        return 0;
++    auto f = s->second.find(qfi);
++    if (f == s->second.end())
++        return 0;
++    return DscpOf5qi(f->second) << 2;
++}
++
++void GtpTask::handleQosFlowUpdate(int ueId, int psi, int qfi, int fiveQi, bool release)
++{
++    uint64_t sessionInd = MakeSessionResInd(ueId, psi);
++    if (release)
++    {
++        m_flow5qi[sessionInd].erase(qfi);
++        forgetReflectiveQfi(sessionInd, qfi);
++        return;
++    }
++    if (fiveQi >= 0)
++        m_flow5qi[sessionInd][qfi] = fiveQi;
++}
++
+ /*
+  * 5G-MCPTT: key of an IPv4 flow (protocol, addresses, ports) used for the reflective
+  * mapping of the QFI: a downlink flow received from the UPF with a QFI other than the
+@@ -252,6 +353,7 @@ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+             }
+         }
+ 
++        int tos = tosOf(sessionInd, ul->qfi);
+         auto cont = std::make_unique<gtp::PduSessionContainerExtHeader>();
+         cont->pduSessionInformation = std::move(ul);
+         gtp.extHeaders.push_back(std::move(cont));
+@@ -260,7 +362,7 @@ void GtpTask::handleUplinkData(int ueId, int psi, OctetString &&pdu)
+         if (!gtp::EncodeGtpMessage(gtp, gtpPdu))
+             m_logger->err("Uplink data failure, GTP encoding failed");
+         else
+-            m_udpServer->send(InetAddress(pduSession->upTunnel.address, cons::GtpPort), gtpPdu);
++            m_udpServer->send(InetAddress(pduSession->upTunnel.address, cons::GtpPort), gtpPdu, tos);
+     }
+ }
+ 
+@@ -283,6 +385,7 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+     }
+ 
+     // 5G-MCPTT: store the QFI of the non-default downlink flows for the uplink
++    int dlTos = 0;
+     if (m_pduSessions.count(sessionInd))
+     {
+         for (auto &ext : gtp->extHeaders)
+@@ -294,6 +397,7 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+                 cont->pduSessionInformation->pduType != gtp::PduSessionInformation::PDU_TYPE_DL)
+                 continue;
+             int qfi = reinterpret_cast<gtp::DlPduSessionInformation *>(cont->pduSessionInformation.get())->qfi;
++            dlTos = tosOf(sessionInd, qfi);
+             int defaultQfi =
+                 static_cast<int>(m_pduSessions[sessionInd]->qosFlows->list.array[0]->qosFlowIdentifier);
+             std::string key;
+@@ -319,6 +423,7 @@ void GtpTask::handleUdpReceive(const udp::NwUdpServerReceive &msg)
+         w->ueId = GetUeId(sessionInd);
+         w->psi = GetPsi(sessionInd);
+         w->pdu = std::move(gtp->payload);
++        w->tos = dlTos;
+         m_base->rlsTask->push(std::move(w));
+     }
+ }
+diff --git a/src/gnb/gtp/task.hpp b/src/gnb/gtp/task.hpp
+index b4df86e5..e1a86e8f 100644
+--- a/src/gnb/gtp/task.hpp
++++ b/src/gnb/gtp/task.hpp
+@@ -37,6 +37,9 @@ class GtpTask : public NtsTask
+     PduSessionTree m_sessionTree;
+     // 5G-MCPTT: QFI learnt from the downlink for each IP flow (simplified reflective mapping)
+     std::unordered_map<std::string, int> m_reflectiveQfi;
++    // 5G-MCPTT: 5QI of each QFI per session (initial flows and flows added with the Modify),
++    // to mark the packets with the DSCP of the flow (per-5QI scheduling on the simulated radio)
++    std::unordered_map<uint64_t, std::unordered_map<int, int>> m_flow5qi;
+ 
+     friend class GnbCmdHandler;
+ 
+@@ -56,6 +59,9 @@ class GtpTask : public NtsTask
+     void handleSessionRelease(int ueId, int psi);
+     void handleUeContextDelete(int ueId);
+     void handleUplinkData(int ueId, int psi, OctetString &&data);
++    void handleQosFlowUpdate(int ueId, int psi, int qfi, int fiveQi, bool release);
++    int tosOf(uint64_t sessionInd, int qfi);
++    void forgetReflectiveQfi(uint64_t sessionInd, int qfi);
+ 
+     void updateAmbrForUe(int ueId);
+     void updateAmbrForSession(uint64_t pduSession);
+diff --git a/src/gnb/ngap/session.cpp b/src/gnb/ngap/session.cpp
+index 9ece0acb..d5faf279 100644
+--- a/src/gnb/ngap/session.cpp
++++ b/src/gnb/ngap/session.cpp
+@@ -383,6 +383,13 @@ void NgapTask::receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessio
+ 
+                         flowsLog += " QFI[" + std::to_string(qItem->qosFlowIdentifier) + "] 5QI[" +
+                                     (fiveQi >= 0 ? std::to_string(fiveQi) : std::string("?")) + "]";
++
++                        auto upd = std::make_unique<NmGnbNgapToGtp>(NmGnbNgapToGtp::QOS_FLOW_UPDATE);
++                        upd->ueId = ue->ctxId;
++                        upd->psi = psi;
++                        upd->qfi = static_cast<int>(qItem->qosFlowIdentifier);
++                        upd->fiveQi = static_cast<int>(fiveQi);
++                        m_base->gtpTask->push(std::move(upd));
+                     }
+                 }
+                 auto *ieRel = asn::ngap::GetProtocolIe(transfer, ASN_NGAP_ProtocolIE_ID_id_QosFlowToReleaseList);
+@@ -390,7 +397,15 @@ void NgapTask::receiveSessionResourceModifyRequest(int amfId, ASN_NGAP_PDUSessio
+                 {
+                     auto &rList = ieRel->QosFlowListWithCause.list;
+                     for (int r = 0; r < rList.count; r++)
++                    {
+                         flowsLog += " released QFI[" + std::to_string(rList.array[r]->qosFlowIdentifier) + "]";
++                        auto upd = std::make_unique<NmGnbNgapToGtp>(NmGnbNgapToGtp::QOS_FLOW_UPDATE);
++                        upd->ueId = ue->ctxId;
++                        upd->psi = psi;
++                        upd->qfi = static_cast<int>(rList.array[r]->qosFlowIdentifier);
++                        upd->release = true;
++                        m_base->gtpTask->push(std::move(upd));
++                    }
+                 }
+                 asn::Free(asn_DEF_ASN_NGAP_PDUSessionResourceModifyRequestTransfer, transfer);
+             }
+diff --git a/src/gnb/nts.hpp b/src/gnb/nts.hpp
+index 09dd8571..46526a20 100644
+--- a/src/gnb/nts.hpp
++++ b/src/gnb/nts.hpp
+@@ -81,6 +81,7 @@ struct NmGnbGtpToRls : NtsMessage
+     int ueId{};
+     int psi{};
+     OctetString pdu{};
++    int tos{-1}; // 5G-MCPTT: TOS (DSCP of the 5QI) of the packet on the radio link
+ 
+     explicit NmGnbGtpToRls(PR present) : NtsMessage(NtsMessageType::GNB_GTP_TO_RLS), present(present)
+     {
+@@ -126,6 +127,9 @@ struct NmGnbRlsToRls : NtsMessage
+     // DOWNLINK_RRC
+     uint32_t pduId{};
+ 
++    // DOWNLINK_DATA (5G-MCPTT: TOS of the packet)
++    int tos{-1};
++
+     // DOWNLINK_RRC
+     // UPLINK_RRC
+     rrc::RrcChannel rrcChannel{};
+@@ -219,11 +223,17 @@ struct NmGnbNgapToGtp : NtsMessage
+         UE_CONTEXT_RELEASE,
+         SESSION_CREATE,
+         SESSION_RELEASE,
++        QOS_FLOW_UPDATE,
+     } present;
+ 
+     // UE_CONTEXT_UPDATE
+     std::unique_ptr<GtpUeContextUpdate> update{};
+ 
++    // QOS_FLOW_UPDATE (5G-MCPTT: flow added/modified or released with the Modify)
++    int qfi{};
++    int fiveQi{-1};
++    bool release{};
++
+     // SESSION_CREATE
+     PduSessionResource *resource{};
+ 
+@@ -232,6 +242,7 @@ struct NmGnbNgapToGtp : NtsMessage
+     int ueId{};
+ 
+     // SESSION_RELEASE
++    // QOS_FLOW_UPDATE
+     int psi{};
+ 
+     explicit NmGnbNgapToGtp(PR present) : NtsMessage(NtsMessageType::GNB_NGAP_TO_GTP), present(present)
+diff --git a/src/gnb/rls/ctl_task.cpp b/src/gnb/rls/ctl_task.cpp
+index 76ce9479..4ed4d9fe 100644
+--- a/src/gnb/rls/ctl_task.cpp
++++ b/src/gnb/rls/ctl_task.cpp
+@@ -63,7 +63,7 @@ void RlsControlTask::onLoop()
+             handleRlsMessage(w.ueId, *w.msg);
+             break;
+         case NmGnbRlsToRls::DOWNLINK_DATA:
+-            handleDownlinkDataDelivery(w.ueId, w.psi, std::move(w.data));
++            handleDownlinkDataDelivery(w.ueId, w.psi, std::move(w.data), w.tos);
+             break;
+         case NmGnbRlsToRls::DOWNLINK_RRC:
+             handleDownlinkRrcDelivery(w.ueId, w.pduId, w.rrcChannel, std::move(w.data));
+@@ -199,7 +199,7 @@ void RlsControlTask::handleDownlinkRrcDelivery(int ueId, uint32_t pduId, rrc::Rr
+     m_udpTask->send(ueId, msg);
+ }
+ 
+-void RlsControlTask::handleDownlinkDataDelivery(int ueId, int psi, OctetString &&data)
++void RlsControlTask::handleDownlinkDataDelivery(int ueId, int psi, OctetString &&data, int tos)
+ {
+     rls::RlsPduTransmission msg{m_sti};
+     msg.pduType = rls::EPduType::DATA;
+@@ -207,7 +207,7 @@ void RlsControlTask::handleDownlinkDataDelivery(int ueId, int psi, OctetString &
+     msg.payload = static_cast<uint32_t>(psi);
+     msg.pduId = 0;
+ 
+-    m_udpTask->send(ueId, msg);
++    m_udpTask->send(ueId, msg, tos);
+ }
+ 
+ void RlsControlTask::onAckControlTimerExpired()
+diff --git a/src/gnb/rls/ctl_task.hpp b/src/gnb/rls/ctl_task.hpp
+index 1f8a0109..85449a07 100644
+--- a/src/gnb/rls/ctl_task.hpp
++++ b/src/gnb/rls/ctl_task.hpp
+@@ -44,7 +44,7 @@ class RlsControlTask : public NtsTask
+     void handleSignalLost(int ueId);
+     void handleRlsMessage(int ueId, rls::RlsMessage &msg);
+     void handleDownlinkRrcDelivery(int ueId, uint32_t pduId, rrc::RrcChannel channel, OctetString &&data);
+-    void handleDownlinkDataDelivery(int ueId, int psi, OctetString &&data);
++    void handleDownlinkDataDelivery(int ueId, int psi, OctetString &&data, int tos = -1);
+     void onAckControlTimerExpired();
+     void onAckSendTimerExpired();
+ };
+diff --git a/src/gnb/rls/task.cpp b/src/gnb/rls/task.cpp
+index 06eb6145..abb17587 100644
+--- a/src/gnb/rls/task.cpp
++++ b/src/gnb/rls/task.cpp
+@@ -112,6 +112,7 @@ void GnbRlsTask::onLoop()
+             m->ueId = w.ueId;
+             m->psi = w.psi;
+             m->data = std::move(w.pdu);
++            m->tos = w.tos;
+             m_ctlTask->push(std::move(m));
+             break;
+         }
+diff --git a/src/gnb/rls/udp_task.cpp b/src/gnb/rls/udp_task.cpp
+index 26e0df83..57b34a70 100644
+--- a/src/gnb/rls/udp_task.cpp
++++ b/src/gnb/rls/udp_task.cpp
+@@ -139,12 +139,16 @@ void RlsUdpTask::receiveRlsPdu(const InetAddress &addr, std::unique_ptr<rls::Rls
+     m_ctlTask->push(std::move(w));
+ }
+ 
+-void RlsUdpTask::sendRlsPdu(const InetAddress &addr, const rls::RlsMessage &msg)
++void RlsUdpTask::sendRlsPdu(const InetAddress &addr, const rls::RlsMessage &msg, int tos)
+ {
+     OctetString stream;
+     rls::EncodeRlsMessage(msg, stream);
+ 
+-    m_server->Send(addr, stream.data(), static_cast<size_t>(stream.length()));
++    // 5G-MCPTT: the control traffic of the simulated radio (heartbeat, RRC) is marked
++    // CS6 so that it does not suffer the delay of the user data in the host scheduler (tc)
++    if (tos < 0)
++        tos = 48 << 2;
++    m_server->Send(addr, stream.data(), static_cast<size_t>(stream.length()), tos);
+ }
+ 
+ void RlsUdpTask::heartbeatCycle(int64_t time)
+@@ -180,12 +184,12 @@ void RlsUdpTask::initialize(NtsTask *ctlTask)
+     m_ctlTask = ctlTask;
+ }
+ 
+-void RlsUdpTask::send(int ueId, const rls::RlsMessage &msg)
++void RlsUdpTask::send(int ueId, const rls::RlsMessage &msg, int tos)
+ {
+     if (ueId == 0)
+     {
+         for (auto &ue : m_ueMap)
+-            send(ue.first, msg);
++            send(ue.first, msg, tos);
+         return;
+     }
+ 
+@@ -195,7 +199,7 @@ void RlsUdpTask::send(int ueId, const rls::RlsMessage &msg)
+         return;
+     }
+ 
+-    sendRlsPdu(m_ueMap[ueId].address, msg);
++    sendRlsPdu(m_ueMap[ueId].address, msg, tos);
+ }
+ 
+ } // namespace nr::gnb
+diff --git a/src/gnb/rls/udp_task.hpp b/src/gnb/rls/udp_task.hpp
+index 5bcd4179..1c746806 100644
+--- a/src/gnb/rls/udp_task.hpp
++++ b/src/gnb/rls/udp_task.hpp
+@@ -52,12 +52,13 @@ class RlsUdpTask : public NtsTask
+ 
+   private:
+     void receiveRlsPdu(const InetAddress &addr, std::unique_ptr<rls::RlsMessage> &&msg);
+-    void sendRlsPdu(const InetAddress &addr, const rls::RlsMessage &msg);
++    void sendRlsPdu(const InetAddress &addr, const rls::RlsMessage &msg, int tos = -1);
+     void heartbeatCycle(int64_t time);
+ 
+   public:
+     void initialize(NtsTask *ctlTask);
+-    void send(int ueId, const rls::RlsMessage &msg);
++    // 5G-MCPTT: tos = TOS of the user data (DSCP of the 5QI); -1 = radio control (CS6)
++    void send(int ueId, const rls::RlsMessage &msg, int tos = -1);
+ };
+ 
+ } // namespace nr::gnb
+diff --git a/src/lib/udp/server.cpp b/src/lib/udp/server.cpp
+index 1f75761f..65284e8b 100644
+--- a/src/lib/udp/server.cpp
++++ b/src/lib/udp/server.cpp
+@@ -14,12 +14,25 @@
+ namespace udp
+ {
+ 
++// 5G-MCPTT: the packets queued in the scheduler of the simulated radio (tc) are charged
++// to the send buffer of the socket until they are transmitted. With the default buffer
++// (~200 KB) the queues full of best-effort traffic exhausted it and even the ACK of the
++// RLS heartbeats was refused (EAGAIN, ignored): a single lost ACK is enough for the UE to
++// declare a radio link failure. With 8 MB the limit is set by the tc queues.
++static constexpr int SEND_BUFFER_SIZE = 8 * 1024 * 1024;
++
+ UdpServer::UdpServer() : sockets{Socket::CreateUdp4(), Socket::CreateUdp6()}
+ {
++    for (auto &s : sockets)
++        if (s.hasFd())
++            s.setSendBuffer(SEND_BUFFER_SIZE);
+ }
+ 
+ UdpServer::UdpServer(const std::string &address, uint16_t port) : sockets{Socket::CreateAndBindUdp({address, port})}
+ {
++    for (auto &s : sockets)
++        if (s.hasFd())
++            s.setSendBuffer(SEND_BUFFER_SIZE);
+ }
+ 
+ int UdpServer::Receive(uint8_t *buffer, size_t bufferSize, int timeoutMs, InetAddress &outPeerAddress) const
+@@ -30,7 +43,7 @@ int UdpServer::Receive(uint8_t *buffer, size_t bufferSize, int timeoutMs, InetAd
+     return socket.receive(buffer, bufferSize, timeoutMs, outPeerAddress);
+ }
+ 
+-void UdpServer::Send(const InetAddress &address, const uint8_t *buffer, size_t bufferSize) const
++void UdpServer::Send(const InetAddress &address, const uint8_t *buffer, size_t bufferSize, int tos) const
+ {
+     int version = address.getIpVersion();
+     if (version != 4 && version != 6)
+@@ -40,7 +53,7 @@ void UdpServer::Send(const InetAddress &address, const uint8_t *buffer, size_t b
+     {
+         if (s.hasFd() && s.getIpVersion() == version)
+         {
+-            s.send(address, buffer, bufferSize);
++            s.sendWithTos(address, buffer, bufferSize, tos);
+             return;
+         }
+     }
+diff --git a/src/lib/udp/server.hpp b/src/lib/udp/server.hpp
+index 3e24dabe..d351daf6 100644
+--- a/src/lib/udp/server.hpp
++++ b/src/lib/udp/server.hpp
+@@ -25,7 +25,7 @@ class UdpServer
+     ~UdpServer();
+ 
+     int Receive(uint8_t *buffer, size_t bufferSize, int timeoutMs, InetAddress &outPeerAddress) const;
+-    void Send(const InetAddress &address, const uint8_t *buffer, size_t bufferSize) const;
++    void Send(const InetAddress &address, const uint8_t *buffer, size_t bufferSize, int tos = -1) const;
+ };
+ 
+ } // namespace udp
+diff --git a/src/lib/udp/server_task.cpp b/src/lib/udp/server_task.cpp
+index 3b93fe36..8932ea84 100644
+--- a/src/lib/udp/server_task.cpp
++++ b/src/lib/udp/server_task.cpp
+@@ -50,7 +50,7 @@ void udp::UdpServerTask::onQuit()
+     delete server;
+ }
+ 
+-void udp::UdpServerTask::send(const InetAddress &to, const OctetString &packet)
++void udp::UdpServerTask::send(const InetAddress &to, const OctetString &packet, int tos)
+ {
+-    server->Send(to, packet.data(), static_cast<size_t>(packet.length()));
++    server->Send(to, packet.data(), static_cast<size_t>(packet.length()), tos);
+ }
+diff --git a/src/lib/udp/server_task.hpp b/src/lib/udp/server_task.hpp
+index 2583de25..19d5871d 100644
+--- a/src/lib/udp/server_task.hpp
++++ b/src/lib/udp/server_task.hpp
+@@ -43,7 +43,7 @@ class UdpServerTask : public NtsTask
+     void onQuit() override;
+ 
+   public:
+-    void send(const InetAddress &to, const OctetString &packet);
++    void send(const InetAddress &to, const OctetString &packet, int tos = -1);
+ };
+ 
+ } // namespace udp
+diff --git a/src/utils/network.cpp b/src/utils/network.cpp
+index 748b6af6..f8a82bff 100644
+--- a/src/utils/network.cpp
++++ b/src/utils/network.cpp
+@@ -15,7 +15,9 @@
+ #include <netdb.h>
+ #include <random>
+ #include <stdexcept>
++#include <netinet/in.h>
+ #include <sys/socket.h>
++#include <sys/uio.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
+@@ -191,6 +193,44 @@ void Socket::send(const InetAddress &address, const uint8_t *buffer, size_t size
+     }
+ }
+ 
++void Socket::sendWithTos(const InetAddress &address, const uint8_t *buffer, size_t size, int tos) const
++{
++    if (tos < 0 || domain != AF_INET)
++    {
++        send(address, buffer, size);
++        return;
++    }
++    // IP_TOS as ancillary data: it applies to this packet only, with no shared state
++    // on the socket (several gNB threads use it)
++    iovec iov{const_cast<uint8_t *>(buffer), size};
++    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
++    msghdr mh{};
++    mh.msg_name = const_cast<sockaddr *>(address.getSockAddr());
++    mh.msg_namelen = address.getSockLen();
++    mh.msg_iov = &iov;
++    mh.msg_iovlen = 1;
++    mh.msg_control = control;
++    mh.msg_controllen = sizeof(control);
++    cmsghdr *cm = CMSG_FIRSTHDR(&mh);
++    cm->cmsg_level = IPPROTO_IP;
++    cm->cmsg_type = IP_TOS;
++    cm->cmsg_len = CMSG_LEN(sizeof(int));
++    std::memcpy(CMSG_DATA(cm), &tos, sizeof(int));
++    ssize_t rc = sendmsg(fd, &mh, MSG_DONTWAIT);
++    if (rc == -1)
++    {
++        int err = errno;
++        if (err != EAGAIN)
++            throw LibError("sendmsg failed: ", errno);
++    }
++}
++
++void Socket::setSendBuffer(int bytes) const
++{
++    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &bytes, sizeof(bytes)) != 0)
++        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
++}
++
+ bool Socket::hasFd() const
+ {
+     return fd >= 0;
+diff --git a/src/utils/network.hpp b/src/utils/network.hpp
+index 8edfc226..de360569 100644
+--- a/src/utils/network.hpp
++++ b/src/utils/network.hpp
+@@ -56,6 +56,8 @@ class Socket
+     void bind(const InetAddress &address) const;
+     int receive(uint8_t *buffer, size_t bufferSize, int timeoutMs, InetAddress &outAddress) const;
+     void send(const InetAddress &address, const uint8_t *buffer, size_t size) const;
++    // 5G-MCPTT: send with the given TOS byte (DSCP << 2), per packet
++    void sendWithTos(const InetAddress &address, const uint8_t *buffer, size_t size, int tos) const;
+     void close();
+     [[nodiscard]] bool hasFd() const;
+     [[nodiscard]] InetAddress getAddress() const;
+@@ -63,6 +65,8 @@ class Socket
+ 
+     /* Socket options */
+     void setReuseAddress() const;
++    // 5G-MCPTT: send buffer (SO_SNDBUFFORCE if permitted, otherwise SO_SNDBUF)
++    void setSendBuffer(int bytes) const;
+ 
+   public:
+     static Socket CreateAndBindUdp(const InetAddress &address);

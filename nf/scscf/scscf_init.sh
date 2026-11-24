@@ -73,7 +73,7 @@ sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' /etc/opensips/opensips.cfg
 sed -i 's|MYSQL_IP|'$MYSQL_IP'|g' /etc/opensips/opensips.cfg
 sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' /etc/opensips/ifc.cfg
 for v in ICSCF_IP MSC_IP GTW_IP; do sed -i "s|$v|${!v}|g" /etc/opensips/opensips.cfg; done
-# 5G-roaming: number analysis of the lab (route[number_analysis], included by opensips.cfg): MSISDNs of this
+# 5G-sip: number analysis of the lab (route[number_analysis], included by opensips.cfg): MSISDNs of this
 # operator (IMS) and of its CS subscribers, those of the other operators (towards their IMS domain) and the PSTN
 {
 	echo "# number analysis of the S-CSCF of $OP_NAME (written by scscf_init.sh from /etc/lab.env)"

@@ -1,0 +1,18 @@
+--- a/src/gnb/rrc/connection.cpp
++++ b/src/gnb/rrc/connection.cpp
+@@ -44,8 +44,13 @@
+     auto *ue = tryFindUe(ueId);
+     if (ue)
+     {
+-        // TODO: handle this more properly
+-        m_logger->warn("Discarding RRC Setup Request, UE context already exists");
++        // Lab patch: a UE asks for a new RRC connection while the gNB still has its context. The UE declared a
++        // radio link failure that the gNB did not see (e.g. its uplink RRC PDUs were not acknowledged in time), and
++        // the old context is stale: release it as a radio link failure (UE Context Release Request to the AMF) and
++        // serve the next RRC Setup Request of the UE, which retries after a few seconds. Without this the UE stays
++        // registered with its PDU sessions but cannot reconnect, and its user plane is lost.
++        m_logger->warn("RRC Setup Request with an existing UE context: releasing the old context of UE[%d]", ueId);
++        handleRadioLinkFailure(ueId);
+         return;
+     }
+ 

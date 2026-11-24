@@ -1,0 +1,236 @@
+Kathara lab 5G-MCPTT - Open5GS f87da618: ARP from the reservation priority of an AppSession (PCF)
+
+Npcf_PolicyAuthorization (TS 29.514) lets the application function give a reservation priority,
+resPrio (PRIO_1 lowest ... PRIO_16 highest), to the AppSession or to each media component; the PCF
+parsed it but did not use it, so every MCPTT session got the ARP of the subscriber's PCC rule. With
+reservation_priority in pcf.yaml the PCF sets the ARP of the PCC rules of the AppSession (priority
+level, pre-emption capability and vulnerability) from the resPrio of the media component, or of the
+AppSession; without an entry the PCC rule keeps the ARP of the subscriber's rule. The P-CSCF of the lab
+gives the resPrio of the Resource-Priority header of the MCPTT calls (emergency and imminent peril), also
+in an Npcf_PolicyAuthorization_Update when an emergency is declared or cancelled during the call.
+The SMF sent a PDU Session Resource Modify for an existing QoS flow only when its MBR or GBR changed:
+it now also does when the PCF changes the ARP of its PCC rule, so the new priority reaches the gNB.
+
+diff --git a/src/pcf/context.c b/src/pcf/context.c
+index 4b414d39b..e4bc757df 100644
+--- a/src/pcf/context.c
++++ b/src/pcf/context.c
+@@ -104,6 +104,7 @@ static void pcf_qos_profile_clear(void)
+ 
+     memset(self.qos_profile, 0, sizeof(self.qos_profile));
+     self.num_of_qos_profile = 0;
++    memset(self.res_prio_arp, 0, sizeof(self.res_prio_arp));
+ }
+ 
+ static int pcf_context_prepare(void)
+@@ -386,6 +387,54 @@ next:
+     return OGS_OK;
+ }
+ 
++/* reservation_priority: [{res_prio: 1..16, arp_priority_level: 1..15,
++ *   pre_emption_capability: true|false, pre_emption_vulnerability: true|false}] */
++static int parse_reservation_priority_conf(ogs_yaml_iter_t *parent)
++{
++    ogs_yaml_iter_t prio_array, prio_iter;
++
++    ogs_assert(parent);
++
++    ogs_yaml_iter_recurse(parent, &prio_array);
++    do {
++        long res_prio = 0, level = 0;
++        bool pci = false, pvi = true;
++        pcf_res_prio_arp_t *arp = NULL;
++
++        OGS_YAML_ARRAY_NEXT(&prio_array, &prio_iter);
++        while (ogs_yaml_iter_next(&prio_iter)) {
++            const char *key = ogs_yaml_iter_key(&prio_iter);
++            const char *v = ogs_yaml_iter_value(&prio_iter);
++            ogs_assert(key);
++            if (!strcmp(key, "res_prio") && v)
++                res_prio = strtol(v, NULL, 10);
++            else if (!strcmp(key, "arp_priority_level") && v)
++                level = strtol(v, NULL, 10);
++            else if (!strcmp(key, "pre_emption_capability"))
++                pci = ogs_yaml_iter_bool(&prio_iter);
++            else if (!strcmp(key, "pre_emption_vulnerability"))
++                pvi = ogs_yaml_iter_bool(&prio_iter);
++            else
++                ogs_warn("unknown reservation_priority key `%s`", key);
++        }
++        if (res_prio < 1 || res_prio > OGS_PCF_MAX_NUM_OF_RES_PRIO ||
++            level < 1 || level > 15) {
++            ogs_warn("Ignore reservation_priority entry: res_prio [%ld] "
++                    "arp_priority_level [%ld]", res_prio, level);
++            continue;
++        }
++        arp = &self.res_prio_arp[res_prio - 1];
++        arp->present = true;
++        arp->priority_level = (uint8_t)level;
++        arp->pre_emption_capability = pci ?
++            OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
++        arp->pre_emption_vulnerability = pvi ?
++            OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
++    } while (ogs_yaml_iter_type(&prio_array) == YAML_SEQUENCE_NODE);
++
++    return OGS_OK;
++}
++
+ int pcf_context_parse_config(void)
+ {
+     int rv;
+@@ -430,6 +479,12 @@ int pcf_context_parse_config(void)
+                         ogs_error("parse_qos_profiles_conf() failed");
+                         return rv;
+                     }
++                } else if (!strcmp(pcf_key, "reservation_priority")) {
++                    rv = parse_reservation_priority_conf(&pcf_iter);
++                    if (rv != OGS_OK) {
++                        ogs_error("parse_reservation_priority_conf() failed");
++                        return rv;
++                    }
+                 } else if (!strcmp(pcf_key, OGS_POLICY_STRING)) {
+                     rv = parse_policy_conf(&pcf_iter);
+                     if (rv != OGS_OK) {
+diff --git a/src/pcf/context.h b/src/pcf/context.h
+index 7d7aa9037..f96f85fed 100644
+--- a/src/pcf/context.h
++++ b/src/pcf/context.h
+@@ -44,6 +44,16 @@ typedef struct pcf_qos_profile_s {
+     uint8_t  qos_index;
+ } pcf_qos_profile_t;
+ 
++/* 5G-MCPTT: ARP of the PCC rules of an AppSession from its reservation
++ * priority (resPrio of TS 29.514), configured in reservation_priority */
++#define OGS_PCF_MAX_NUM_OF_RES_PRIO  16
++typedef struct pcf_res_prio_arp_s {
++    bool     present;
++    uint8_t  priority_level;
++    uint8_t  pre_emption_capability;    /* OGS_5GC_PRE_EMPTION_ENABLED/DISABLED */
++    uint8_t  pre_emption_vulnerability; /* OGS_5GC_PRE_EMPTION_ENABLED/DISABLED */
++} pcf_res_prio_arp_t;
++
+ typedef struct pcf_context_s {
+     ogs_list_t      pcf_ue_am_list;
+ #define PCF_UE_SM_IS_LAST_SESSION(__pCF) \
+@@ -57,6 +67,9 @@ typedef struct pcf_context_s {
+ 
+     pcf_qos_profile_t  qos_profile[OGS_PCF_MAX_NUM_OF_QOS_PROFILE];
+     int                num_of_qos_profile;
++
++    /* index 0: PRIO_1 ... index 15: PRIO_16 */
++    pcf_res_prio_arp_t res_prio_arp[OGS_PCF_MAX_NUM_OF_RES_PRIO];
+ } pcf_context_t;
+ 
+ struct pcf_ue_am_s {
+diff --git a/src/pcf/npcf-handler.c b/src/pcf/npcf-handler.c
+index 7f89809e7..cda31efe2 100644
+--- a/src/pcf/npcf-handler.c
++++ b/src/pcf/npcf-handler.c
+@@ -656,6 +656,34 @@ cleanup:
+     return false;
+ }
+ 
++/* 5G-MCPTT: ARP of a PCC rule from the reservation priority (resPrio, TS 29.514)
++ * of its media component or of the AppSession, when reservation_priority of the
++ * configuration has an entry for it; otherwise the ARP of the subscriber's rule */
++static void pcf_pcc_rule_apply_res_prio(
++        ogs_pcc_rule_t *pcc_rule, OpenAPI_reserv_priority_e res_prio)
++{
++    pcf_res_prio_arp_t *arp = NULL;
++
++    ogs_assert(pcc_rule);
++    if (res_prio <= OpenAPI_reserv_priority_NULL ||
++        res_prio > OGS_PCF_MAX_NUM_OF_RES_PRIO)
++        return;
++    arp = &pcf_self()->res_prio_arp[res_prio - 1];
++    if (!arp->present)
++        return;
++    pcc_rule->qos.arp.priority_level = arp->priority_level;
++    pcc_rule->qos.arp.pre_emption_capability = arp->pre_emption_capability;
++    pcc_rule->qos.arp.pre_emption_vulnerability =
++        arp->pre_emption_vulnerability;
++    ogs_info("[%s] resPrio PRIO_%d: ARP %d, pre-emption capability %s, "
++            "vulnerability %s", pcc_rule->id ? pcc_rule->id : "-", (int)res_prio,
++            arp->priority_level,
++            arp->pre_emption_capability == OGS_5GC_PRE_EMPTION_ENABLED ?
++                "enabled" : "disabled",
++            arp->pre_emption_vulnerability == OGS_5GC_PRE_EMPTION_ENABLED ?
++                "enabled" : "disabled");
++}
++
+ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
+         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+ {
+@@ -687,6 +715,7 @@ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
+     ogs_media_component_t *media_component = NULL;
+     ogs_media_sub_component_t *sub = NULL;
+     const char *qos_reference[OGS_MAX_NUM_OF_MEDIA_COMPONENT] = {0};
++    OpenAPI_reserv_priority_e res_prio[OGS_MAX_NUM_OF_MEDIA_COMPONENT] = {0};
+ 
+     OpenAPI_list_t *MediaComponentList = NULL;
+     OpenAPI_map_t *MediaComponentMap = NULL;
+@@ -798,6 +827,8 @@ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
+ 
+                 media_component = &ims_data.media_component[n];
+                 qos_reference[n] = MediaComponent->qos_reference;
++                res_prio[n] = MediaComponent->res_prio ?
++                    MediaComponent->res_prio : AscReqData->res_prio;
+                 media_component->media_component_number =
+                     MediaComponent->med_comp_n;
+                 media_component->media_type = MediaComponent->med_type;
+@@ -1053,6 +1084,8 @@ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
+         if (pcc_rule->qos.gbr.uplink == 0)
+             pcc_rule->qos.gbr.uplink = db_pcc_rule->qos.gbr.uplink;
+ 
++        pcf_pcc_rule_apply_res_prio(pcc_rule, res_prio[i]);
++
+         /**************************************************************
+          * Build PCC Rule & QoS Decision
+          *************************************************************/
+@@ -1200,6 +1233,7 @@ bool pcf_npcf_policyauthorization_handle_update(
+     ogs_media_component_t *media_component = NULL;
+     ogs_media_sub_component_t *sub = NULL;
+     const char *qos_reference[OGS_MAX_NUM_OF_MEDIA_COMPONENT] = {0};
++    OpenAPI_reserv_priority_e res_prio[OGS_MAX_NUM_OF_MEDIA_COMPONENT] = {0};
+ 
+     OpenAPI_list_t *MediaComponentList = NULL;
+     OpenAPI_map_t *MediaComponentMap = NULL;
+@@ -1276,6 +1310,8 @@ bool pcf_npcf_policyauthorization_handle_update(
+ 
+                 media_component = &ims_data.media_component[n];
+                 qos_reference[n] = MediaComponent->qos_reference;
++                res_prio[n] = MediaComponent->res_prio ?
++                    MediaComponent->res_prio : AscUpdateData->res_prio;
+                 media_component->media_component_number =
+                     MediaComponent->med_comp_n;
+                 media_component->media_type = MediaComponent->med_type;
+@@ -1504,6 +1540,8 @@ bool pcf_npcf_policyauthorization_handle_update(
+         if (pcc_rule->qos.gbr.uplink == 0)
+             pcc_rule->qos.gbr.uplink = db_pcc_rule->qos.gbr.uplink;
+ 
++        pcf_pcc_rule_apply_res_prio(pcc_rule, res_prio[i]);
++
+         /**************************************************************
+          * Build PCC Rule & QoS Decision
+          *************************************************************/
+diff --git a/src/smf/binding.c b/src/smf/binding.c
+index 6bbede095..59aef13b2 100644
+--- a/src/smf/binding.c
++++ b/src/smf/binding.c
+@@ -602,7 +602,15 @@ void smf_qos_flow_binding(smf_sess_t *sess)
+                         (qos_flow->qos.mbr.downlink != pcc_rule->qos.mbr.downlink) ||
+                         (qos_flow->qos.mbr.uplink != pcc_rule->qos.mbr.uplink) ||
+                         (qos_flow->qos.gbr.downlink != pcc_rule->qos.gbr.downlink) ||
+-                        (qos_flow->qos.gbr.uplink != pcc_rule->qos.gbr.uplink)) {
++                        (qos_flow->qos.gbr.uplink != pcc_rule->qos.gbr.uplink) ||
++                        /* ARP changed by the PCF (e.g. priority of an MCPTT
++                         * session raised or lowered by the AF over N5) */
++                        (qos_flow->qos.arp.priority_level !=
++                            pcc_rule->qos.arp.priority_level) ||
++                        (qos_flow->qos.arp.pre_emption_capability !=
++                            pcc_rule->qos.arp.pre_emption_capability) ||
++                        (qos_flow->qos.arp.pre_emption_vulnerability !=
++                            pcc_rule->qos.arp.pre_emption_vulnerability)) {
+ 
+                         /*
+                          * Update the QoS parameters so that the GBR QoS Flow

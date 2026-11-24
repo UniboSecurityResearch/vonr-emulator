@@ -72,9 +72,13 @@ the operational networks are in the IMS cores.
 
 ## Images
 
-The lab uses the images of the [5G-MCPTT](https://github.com/UniboSecurityResearch/5G-MCPTT) repository
-(`5g-mcptt/open5gs`, `opensips`, `pyhss`, `mysql`, `mongo`, `dns`, `rtpengine`, `ueransim`, `idms`), built there with
-`./images/build.sh`: the Python network functions run in the `idms` image, the UE clients in the `ueransim` one.
+The devices run on nine images, `5g-sip/<name>:1.0`, built from `images/<name>/` (`./5g-sip images build`) or by
+the GitLab CI ([Installation](installation.md#3-the-images)): `open5gs`, `opensips`, `pyhss`, `mysql`, `mongo`, `dns`,
+`rtpengine`, `ueransim` and `idms`. They come from those of 5G-MCPTT (and, through them, from docker_open5gs), with
+the same versions and patches; the Python network functions run in the `idms` image, the IMS clients of the UEs
+(`ue-agent`) in the `ueransim` one, which has UERANSIM and Python but none of the SIP clients of 5G-MCPTT (PJSIP,
+Linphone, MCPTT), and two patches of this lab for the recovery of a UE after a radio link failure
+([Development](development.md#the-gitlab-ci-and-the-images)).
 
 [1] A. Iacobelli, G. Franceschelli, L. Rinieri, M. Musolesi, M. Prandini, F. Callegati, "SIP-Classifier: Unsupervised
 Classification of SIP-IMS Signaling With Transformer and Clustering", IEEE TNSM, vol. 23, 2026,

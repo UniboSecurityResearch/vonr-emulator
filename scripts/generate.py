@@ -3,8 +3,8 @@
 circuit-switched networks, with injected anomalies - and its dataset.
 
     ./scripts/generate.py [--calls N] [--rate R] [--anomalies P] [--seed S] [--run NAME] [--plan-only]
-                          [--profile uncalibrated|NAME] [--uniform] [--only VARIANT,...] [--only-anomalies ANOMALY,...]
-                          [--stop-lab]
+                          [--profile uncalibrated|NAME] [--uniform | --uniform-anomalies] [--only VARIANT,...]
+                          [--only-anomalies ANOMALY,...] [--stop-lab]
 
 The plan (plan.json) is built from the catalogue (py/imslab/catalog.py): every call
 is a variant (basic call, busy, no answer, forwarding, hold, PSTN, CS...) with a scope (one operator, two operators,
@@ -212,11 +212,17 @@ def plan_calls(args, rnd, t0):
                 call["anomaly_nf"] = dev
                 f = dict(a["fault"], id=f"f-{cid}", device=dev, start=start - 0.5, end=end + FAULT_TAIL,
                          caller=caller if not ce.get("anonymous") else "", callee=callee)
-                # a loop matches every pass of the session through the MTAS, whatever its session case
+                if tk == "conf":
+                    # a conference: the application servers see the caller towards the conference factory (no
+                    # number), the IBCFs the focus calling a participant (no number of the caller)
+                    f["callee" if a["role"] in APP_SERVERS else "caller"] = ""
+                # the session case of the pass through the MTAS (a loop matches every pass): one of the sides of the
+                # call that the operator of the MTAS serves
                 if a["role"] == "mtas" and a["fault"]["type"] != "loop":
-                    f["sescase"] = rnd.choice(["orig", "term"]) if vname not in catalog.ORIG_ONLY else "orig"
-                    if f["sescase"] == "term" and op != call["term_op"]:
-                        f["sescase"] = "orig"
+                    sides = [x for x, ok in (("orig", ck == "ims" and op == call["orig_op"]),
+                                             ("term", tk == "ims" and op == call["term_op"]
+                                              and vname not in catalog.ORIG_ONLY)) if ok]
+                    f["sescase"] = rnd.choice(sides) if sides else "orig"
                 faults.append(f)
             elif a["where"] == "ue":
                 target = ce if a["side"] == "caller" else te
@@ -266,7 +272,10 @@ def draw_call(rnd, args, vnames, vweights, dims, adims, anames):
 def weights(args):
     """Weights of the variants, anomalies, scopes, groups and setups (those of the calls with an anomaly under
     "anomalous"): the catalogue (uncalibrated profile), a calibrated profile (profiles/<name>.json,
-    scripts/calibrate.py) or the same weight for all (--uniform, to measure them)."""
+    scripts/calibrate.py) or the same weight for all (--uniform, to measure them); --uniform-anomalies keeps the
+    variants, scopes, groups and setups of the profile and gives every anomaly the same weight, with the scopes,
+    groups and setups of the valid calls for the calls with an anomaly (to measure the anomalies on the calls of a
+    calibrated profile)."""
     w = {"variants": {v: x["w"] for v, x in catalog.VARIANTS.items()},
          "anomalies": {a: x["w"] for a, x in catalog.ANOMALIES.items()}}
     w.update({d: dict(values) for d, values in catalog.DIMENSIONS.items()})
@@ -278,6 +287,9 @@ def weights(args):
             w[k] = {x: prof.get(k, values).get(x, 0) for x in values}
         anomalous = prof.get("anomalous", {})
         w["anomalous"] = {d: {x: anomalous.get(d, w[d]).get(x, 0) for x in w[d]} for d in catalog.DIMENSIONS}
+        if args.uniform_anomalies:
+            w["anomalies"] = {x: 1 for x in w["anomalies"]}
+            w["anomalous"] = {d: dict(w[d]) for d in catalog.DIMENSIONS}
     w.setdefault("anomalous", {d: dict(w[d]) for d in catalog.DIMENSIONS})
     return w
 
@@ -289,11 +301,17 @@ def load_profile(name):
 
 
 def pick_op(rnd, role, call, ck, tk):
-    """Operator whose network function the anomaly hits: one crossed by the call."""
+    """Operator whose network function the anomaly hits: one crossed by the call. The application servers are
+    invoked by the iFCs of the 5G subscribers only: the side of a CS subscriber is served by the MSC server, and the
+    participants of a conference are called by the focus; the IBCF of a conference is crossed by the focus calling a
+    participant of another operator."""
+    app = role in APP_SERVERS
+    served = ("ims",) if app else ("ims", "cs", "conf")
     cands = []
-    if ck in ("ims", "cs") and call["orig_op"] != "pstn":
+    if ck in served and call["orig_op"] != "pstn":
         cands.append(call["orig_op"])
-    if tk in ("ims", "cs") and call["term_op"] != "pstn" and call["variant"] not in catalog.ORIG_ONLY:
+    if tk in served and not (app and tk == "conf") and call["term_op"] != "pstn" \
+            and call["variant"] not in catalog.ORIG_ONLY:
         cands.append(call["term_op"])
     if role == "gtw":
         cands = [o for o, k in ((call["orig_op"], ck), (call["term_op"], tk)) if k in ("ims", "cs")
@@ -307,6 +325,7 @@ NF_ADDR = {}                                   # (operator, role) -> addresses o
 for _ip, (_op, _role, _nf) in t.nf_map().items():
     NF_ADDR.setdefault((_op, _role), []).append(_ip)
 OPENSIPS = ("pcscf", "icscf", "scscf")
+APP_SERVERS = ("mtas", "asli")                 # invoked by the iFCs of the 5G subscribers
 
 
 def processes(role):
@@ -430,6 +449,8 @@ def main():
                     help="weights of the variants and anomalies: uncalibrated (the catalogue, default) or a calibrated "
                          "profile of profiles/ (scripts/calibrate.py), e.g. calibrated-sip-classifier")
     ap.add_argument("--uniform", action="store_true", help="every variant and anomaly with the same weight")
+    ap.add_argument("--uniform-anomalies", action="store_true",
+                    help="the variants of --profile, every anomaly with the same weight (calibrate.py --anomaly-runs)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--run", default=None)
     ap.add_argument("--li-targets", type=int, default=1, help="lawful interception targets per operator")

@@ -1,0 +1,161 @@
+Kathara lab 5G-MCPTT - OpenSIPS 3.6.0, aaa_diameter: sending of the queued requests and
+double free in dm_send_request()
+
+ - dm_peer_loop() sent a single message per wake-up: the signals of the SIP processes that
+   queued requests while the Diameter process was sending were coalesced into one and
+   the other requests stayed in the queue until the next one (UAR/MAR/SAR of UEs
+   registering at the same time delayed by about 1 s and then timed out). The queue is now
+   drained.
+ - the JSON of the AVPs was freed twice when the answer did not arrive within
+   answer_timeout: the I-CSCF aborted with "freeing already freed pkg pointer".
+ - the freeDiameter dispatch threads of the Diameter process switched the process-wide
+   cJSON allocators in parallel: a thread restoring the default allocators while another
+   one built an answer in shared memory left parts of the answer in private memory, and
+   the SIP process reading it crashed (I-CSCF segfault with a UAA and two LIAs dispatched
+   at the same time). The sections that use the shared memory allocators are serialised.
+ - the JSON of every answer stayed in shared memory (detached from the reply and then
+   never freed); an unmatched answer leaked it too, and left a hash entry locked.
+
+diff --git a/modules/aaa_diameter/aaa_diameter.c b/modules/aaa_diameter/aaa_diameter.c
+index 9752be1..f703fcd 100644
+--- a/modules/aaa_diameter/aaa_diameter.c
++++ b/modules/aaa_diameter/aaa_diameter.c
+@@ -322,6 +322,10 @@ static int dm_send_request(struct sip_msg *msg, int *app_id, int *cmd_code,
+ 		goto error;
+ 	}
+ 	cJSON_Delete(avps);
++	/* 5G-MCPTT: already freed - the error path below freed it a second time
++	 * when the Diameter answer did not arrive in time (I-CSCF aborted with
++	 * "freeing already freed pkg pointer" on a UAR timeout) */
++	avps = NULL;
+ 
+ 	if (_dm_send_message(NULL, dmsg, &rpl) != 0)
+ 		goto error;
+diff --git a/modules/aaa_diameter/dm_peer.c b/modules/aaa_diameter/dm_peer.c
+index 2484ecf..061a66d 100644
+--- a/modules/aaa_diameter/dm_peer.c
++++ b/modules/aaa_diameter/dm_peer.c
+@@ -646,24 +646,28 @@ void dm_peer_loop(int _)
+ 	pthread_mutex_lock(msg_send_lk);
+ 
+ 	for (;;) {
+-		LM_DBG("waiting to send new messages...\n");
+-		pthread_cond_wait(msg_send_cond, msg_send_lk);
+-
+-		if (list_empty(msg_send_queue)) {
+-			LM_BUG("pthread cond signal on empty queue");
+-			continue;
++		/* 5G-MCPTT: wait only when the queue is empty and send every queued
++		 * message on each wake-up. Signals sent while this process was busy
++		 * sending are coalesced: one message per wake-up left the others in
++		 * the queue until the next request (UAR/MAR/SAR of UEs registering
++		 * at the same time delayed by ~1 s, then answer timeouts) */
++		while (list_empty(msg_send_queue)) {
++			LM_DBG("waiting to send new messages...\n");
++			pthread_cond_wait(msg_send_cond, msg_send_lk);
+ 		}
+ 
+-		LM_DBG("have new message to send -- processing...\n");
+-		msg = list_entry(msg_send_queue->next, struct dm_message, list);
+-		list_del(&msg->list);
++		while (!list_empty(msg_send_queue)) {
++			LM_DBG("have new message to send -- processing...\n");
++			msg = list_entry(msg_send_queue->next, struct dm_message, list);
++			list_del(&msg->list);
+ 
+-		if (dm_peer_send_msg(msg) != 0)
+-			LM_ERR("failed to send message\n");
+-		else
+-			LM_DBG("successfully sent\n");
++			if (dm_peer_send_msg(msg) != 0)
++				LM_ERR("failed to send message\n");
++			else
++				LM_DBG("successfully sent\n");
+ 
+-		_dm_destroy_message(msg->am);
++			_dm_destroy_message(msg->am);
++		}
+ 	}
+ 
+ 	pthread_mutex_unlock(msg_send_lk);
+--- a/modules/aaa_diameter/dm_impl.c
++++ b/modules/aaa_diameter/dm_impl.c
+@@ -68,6 +68,15 @@
+ /* the condition variable used by a SIP worker to wait for a Diameter reply */
+ static struct dm_cond *my_reply_cond;
+ 
++/* 5G-MCPTT: cJSON_InitHooks() sets process-wide allocators, but the freeDiameter
++ * dispatch threads of the Diameter process run dm_receive_req() and dm_receive_msg()
++ * in parallel. A thread restoring the default allocators while another one was
++ * building an answer in shared memory left parts of that answer in the private memory
++ * of the Diameter process, and the SIP worker reading it crashed (I-CSCF segfault with
++ * a UAA and two LIAs dispatched at the same time). The sections that use the shared
++ * memory allocators are serialised. */
++static pthread_mutex_t dm_json_hooks_lk = PTHREAD_MUTEX_INITIALIZER;
++
+ #define RULE_ORDER( _position ) ((((_position) == RULE_FIXED_HEAD) || ((_position) == RULE_FIXED_TAIL)) ? 1 : 0 )
+ #define PARSE_loc_rules( _rulearray, _parent) {								\
+ 	int __ar;											\
+@@ -540,6 +549,7 @@
+ 	FD_CHECK(fd_msg_hdr(req, &hdr));
+ 	LM_DBG("received Diameter request (appl: %u, cmd: %u)\n", hdr->msg_appl, hdr->msg_code);
+ 
++	pthread_mutex_lock(&dm_json_hooks_lk);
+ 	cJSON_InitHooks(&shm_mem_hooks);
+ 	avps = cJSON_CreateArray();
+ 	if (!avps) {
+@@ -603,6 +613,7 @@
+ 	cJSON_PurgeString(avp_arr.s);
+ 	cJSON_Delete(avps);
+ 	cJSON_InitHooks(NULL);
++	pthread_mutex_unlock(&dm_json_hooks_lk);
+ 
+ 	*_req = NULL;
+ 	*act = DISP_ACT_CONT;
+@@ -631,6 +642,7 @@
+ 	LM_DBG("received Diameter answer (appl: %u, cmd: %u)\n",
+ 	        hdr->msg_appl, hdr->msg_code);
+ 
++	pthread_mutex_lock(&dm_json_hooks_lk);
+ 	cJSON_InitHooks(&shm_mem_hooks);
+ 	avps = cJSON_CreateArray();
+ 	if (!avps) {
+@@ -681,11 +693,13 @@
+ 	rpl_cond = *prpl_cond;
+ 
+ 	if (!hash_find_key(pending_replies, tid)) {
++		hash_unlock(pending_replies, hentry);   /* 5G-MCPTT: was left locked */
+ 		LM_ERR("Transaction_Id %.*s already processed!\n", tid.len, tid.s);
+ 		goto out;
+ 	}
+ 
+ 	rpl_cond->rpl.json = avps;
++	avps = NULL;                            /* 5G-MCPTT: owned by the SIP worker now */
+ 
+ 	hash_remove_key(pending_replies, tid);
+ 	hash_unlock(pending_replies, hentry);
+@@ -706,7 +720,9 @@
+ 	dm_cond_signal(rpl_cond);
+ 
+ out:
++	cJSON_Delete(avps);                     /* 5G-MCPTT: an unmatched answer leaked it */
+ 	cJSON_InitHooks(NULL);
++	pthread_mutex_unlock(&dm_json_hooks_lk);
+ 
+ 	FD_CHECK(fd_msg_free(msg));
+ 	*_msg = NULL;
+@@ -2000,6 +2016,14 @@
+ 		*rpl_avps = cJSON_PrintUnformatted(obj);
+ 		LM_DBG("AVPs: %s\n", *rpl_avps);
+ 	}
++	/* 5G-MCPTT: _dm_get_message_reply() detached the JSON of the answer from the
++	 * cond, so _dm_release_message_response() never freed it: every answer stayed
++	 * in shared memory */
++	if (rpl.json) {
++		cJSON_InitHooks(&shm_mem_hooks);
++		cJSON_Delete(rpl.json);
++		cJSON_InitHooks(NULL);
++	}
+ 	return rc;
+ }
+ 

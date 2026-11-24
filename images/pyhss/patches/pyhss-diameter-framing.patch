@@ -1,0 +1,40 @@
+Kathara lab 5G-MCPTT - PyHSS 1.0.2: framing of the Diameter messages over TCP
+
+readInboundData() queued every read() of the socket as a single Diameter message:
+when two requests arrived in the same segment (UAR/MAR of UEs registering at the
+same time) the second one was lost, the I-CSCF or the S-CSCF got no answer and the
+registration failed (408). The messages are now split using the length in the header.
+
+--- a/services/diameterService.py	2026-10-19 12:34:03.000000000 +0200
++++ b/services/diameterService.py	2026-10-21 00:58:47.000837614 +0200
+@@ -225,6 +225,11 @@
+         """
+         await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [readInboundData] [{coroutineUuid}] New connection from {clientAddress} on port {clientPort}"))
+         clientConnection = f"{clientAddress}-{clientPort}"
++        # 5G-MCPTT: framing of the Diameter messages (RFC 6733 section 3: 1-byte version and
++        # 24-bit message length). A TCP read can carry several messages (e.g. the UARs of
++        # UEs registering at the same time) or part of one: before, every read was queued
++        # as a single message and the following ones were lost.
++        buffer = b""
+         while True:
+             try:
+ 
+@@ -234,7 +239,17 @@
+                     return False
+ 
+                 if len(inboundData) > 0:
+-                    self.sharedQueue.put_nowait({"diameter-inbound": inboundData, "inbound-received-timestamp": time.time(), "clientAddress": clientAddress, "clientPort": clientPort})
++                    buffer += inboundData
++                    while len(buffer) >= 20:
++                        messageLength = int.from_bytes(buffer[1:4], 'big')
++                        if messageLength < 20:
++                            await(self.logTool.logAsync(service='Diameter', level='warning', message=f"[Diameter] [readInboundData] [{coroutineUuid}] Invalid Diameter length {messageLength} from {clientAddress}, discarding {len(buffer)} bytes"))
++                            buffer = b""
++                            break
++                        if len(buffer) < messageLength:
++                            break
++                        self.sharedQueue.put_nowait({"diameter-inbound": buffer[:messageLength], "inbound-received-timestamp": time.time(), "clientAddress": clientAddress, "clientPort": clientPort})
++                        buffer = buffer[messageLength:]
+ 
+             except Exception as e:
+                 await(self.logTool.logAsync(service='Diameter', level='info', message=f"[Diameter] [readInboundData] [{coroutineUuid}] Socket Exception for {clientAddress} on port {clientPort}, closing connection.\n{e}"))

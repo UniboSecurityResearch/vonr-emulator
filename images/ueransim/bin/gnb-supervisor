@@ -1,0 +1,33 @@
+#!/bin/bash
+# gnb-supervisor: starts the gNB of the simulated RAN (RAN_INIT, by default the UERANSIM nr-gnb through
+# /mnt/ueransim/${COMPONENT_NAME}_init.sh; the OAI nr-softmodem of the --ran oai scenarios through its own
+# script) and restarts it until the NG Setup procedure with the AMF succeeds (GNB_READY: the line of its log).
+# Without an AMF reachable on SCTP 38412 the gNB does not establish N2 and the UEs see
+# the cell as "barred".
+# gNB log: /var/log/nr-gnb.log
+GNB_SETUP_TIMEOUT=${GNB_SETUP_TIMEOUT:-30}
+RAN_INIT=${RAN_INIT:-/mnt/ueransim/${COMPONENT_NAME}_init.sh}
+GNB_READY=${GNB_READY:-NG Setup procedure is successful}
+LOG=/var/log/nr-gnb.log
+
+while true; do
+	start=$(( $(cat "$LOG" 2>/dev/null | wc -l) + 1 ))
+	echo "[gnb-supervisor] $(date '+%F %T') starting nr-gnb ($COMPONENT_NAME)" | tee -a "$LOG"
+	"$RAN_INIT" >> "$LOG" 2>&1 &
+	pid=$!
+	ok=0
+	for ((t = 0; t < GNB_SETUP_TIMEOUT; t++)); do
+		kill -0 "$pid" 2>/dev/null || break
+		if tail -n +"$start" "$LOG" | grep -q "$GNB_READY"; then ok=1; break; fi
+		sleep 1
+	done
+	if [ "$ok" = 1 ]; then
+		echo "[gnb-supervisor] NG Setup completed, gNB operational"
+		wait "$pid"
+		echo "[gnb-supervisor] nr-gnb exited, restarting"
+	else
+		echo "[gnb-supervisor] NG Setup not successful within ${GNB_SETUP_TIMEOUT}s (AMF not ready?), restarting"
+		kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+	fi
+	sleep 3
+done

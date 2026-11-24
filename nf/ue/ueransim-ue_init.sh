@@ -41,7 +41,7 @@ sed -i 's|UE1_IMEI|'$UE1_IMEI'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
 sed -i 's|UE1_IMSI|'$UE1_IMSI'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
 sed -i 's|NR_GNB_IP|'$NR_GNB_IP'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
 
-# Kathara: nr-ue in the foreground (supervised by ue-supervisor, see nr_ue.startup)
+# Kathara: nr-ue in the foreground (supervised by lab_nr_ue of shared.startup, see roles/ue.sh)
 # instead of the `./nr-ue ... & exec bash` used with docker compose
 cd /UERANSIM/build || exit 1
 exec ./nr-ue -c ../config/${COMPONENT_NAME}.yaml "$@"

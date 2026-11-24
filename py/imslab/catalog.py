@@ -112,8 +112,11 @@ ANOMALIES = {
                                                                            "retry_after": 30}},
     "mtas-no-answer":    {"w": 4, "where": "nf", "role": "mtas", "fault": {"type": "drop"}},
     "mtas-slow":         {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "delay", "delay": 3}},
-    "mtas-lost-ack":     {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "filter", "method": "ACK"}},
-    "mtas-lost-bye":     {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "filter", "method": "BYE"}},
+    # the ACK of the 200 OK (end to end through the MTAS) and the BYE: answered calls
+    "mtas-lost-ack":     {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "filter", "method": "ACK"},
+                          "answered": True},
+    "mtas-lost-bye":     {"w": 2, "where": "nf", "role": "mtas", "fault": {"type": "filter", "method": "BYE"},
+                          "answered": True},
     "asli-no-answer":    {"w": 3, "where": "nf", "role": "asli", "fault": {"type": "drop"}},
     "asli-wrong-code":   {"w": 2, "where": "nf", "role": "asli", "fault": {"type": "reply", "code": 404}},
     "gtw-503":           {"w": 3, "where": "nf", "role": "gtw", "fault": {"type": "reply", "code": 503},
@@ -181,6 +184,7 @@ ANOMALIES = {
 
 # variants whose call does not reach the callee's network functions (rejected at the originating side)
 ORIG_ONLY = {"baoc", "baoc-announcement"}
+TERM_REJECTED = {"baic", "acr-rejected"}       # rejected by the MTAS of the callee
 
 
 def crosses(role, vname):
@@ -203,8 +207,14 @@ def compatible(aname, vname, scope=None, setup=None):
     a, (ck, tk) = ANOMALIES[aname], VARIANTS[vname]["kind"]
     if a.get("callee") and tk != a["callee"]:
         return False
-    # the IBCFs: calls between operators and calls of roaming parties
+    # the IBCFs: calls between operators and calls of roaming parties. A call barred by the MTAS of the caller never
+    # leaves its network; one rejected by the MTAS of the callee (barring of incoming calls, anonymous call
+    # rejection) crosses the IBCFs only towards the home network of the callee, not towards the visited network of a
+    # roaming callee; a conference crosses them when the focus calls a participant of another operator.
     if a.get("xop_only") and (scope == "local" or not VARIANTS[vname].get("xop") and "ims" not in (ck, tk)):
+        return False
+    if a.get("xop_only") and (vname in ORIG_ONLY or (vname in TERM_REJECTED or tk == "conf")
+                              and scope not in (None, "inter")):
         return False
     # the DNS of the caller resolves the domain of another operator: calls between subscribers of two operators
     if a.get("inter_only") and (scope not in (None, "inter") or not VARIANTS[vname].get("xop")

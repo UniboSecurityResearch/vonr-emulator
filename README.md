@@ -1,6 +1,5 @@
-# 5G-roaming
+# 5G-sip
 
-[![CI](https://github.com/UniboSecurityResearch/5G-roaming/actions/workflows/ci.yml/badge.svg)](https://github.com/UniboSecurityResearch/5G-roaming/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 A Kathara lab of three mobile operators with 5G SA cores, IMS cores and roaming subscribers, which generates labelled
@@ -28,16 +27,19 @@ captured in the IMS cores and exported as signalling flows in the format of the 
 
 ## Quick start
 
-Requirements: Linux, Docker, [Kathara](https://www.kathara.org/), the images of the
-[5G-MCPTT](https://github.com/UniboSecurityResearch/5G-MCPTT) repository (`./images/build.sh` there) and about 4 GB of
-RAM for the 96 devices. Step by step, from a clean host: [Installation](docs/installation.md).
+Requirements: Linux, Docker, [Kathara](https://www.kathara.org/), the `sctp` kernel module and about 4 GB of RAM for
+the 96 devices. Step by step, from a clean host: [Installation](docs/installation.md).
 
 ```bash
-./5g-roaming start --wait                          # the lab, until every UE is registered
-./5g-roaming generate --calls 200 --rate 30        # a run: plan, captures, anomalies, dataset (--stop-lab: then stop)
-./5g-roaming runs                                  # the runs and their datasets
-./5g-roaming stop
+GITLAB_TOKEN=<token> ./5g-sip images pull packages   # the images built by the GitLab CI (or: ./5g-sip images build)
+./5g-sip start --wait                                # the lab, until every UE is registered
+./5g-sip generate --calls 200 --rate 30              # a run: plan, captures, anomalies, dataset (--stop-lab: then stop)
+./5g-sip runs                                        # the runs: calls and flows of their datasets
+./5g-sip stop
+make check                                           # the tests of the code
 ```
+
+Every command and its options, and how to test the lab: [Usage and tests](docs/usage.md).
 
 The dataset of a run is in `runs/<run>/dataset/`: `dataset.csv` (`Replaced Signalling Description,label`) and `dialogs.csv`
 (the flows with their metadata). An example of a valid flow, a call between two subscribers of the same operator:
@@ -48,8 +50,8 @@ PCSCF,SCSCF,I:SCSCF,PCSCF,T:SCSCF,ASLI,I:ASLI,SCSCF,T:ASLI,SCSCF,I-500:SCSCF,ASL
 
 ## Documentation
 
-[docs/](docs/README.md): [installation](docs/installation.md), [architecture](docs/architecture.md),
-[IMS signalling](docs/signalling.md), [generator and dataset](docs/dataset.md),
+[docs/](docs/README.md): [installation](docs/installation.md), [usage and tests](docs/usage.md),
+[architecture](docs/architecture.md), [IMS signalling](docs/signalling.md), [generator and dataset](docs/dataset.md),
 [profiles and calibration](docs/calibration.md), [development](docs/development.md).
 
 ## Limitations

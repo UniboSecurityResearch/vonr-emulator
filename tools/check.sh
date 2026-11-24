@@ -13,7 +13,7 @@ run() { # run <name> <command...>
 
 for c in "${checks[@]}"; do
 	case $c in
-		shell) run shell bash -c 'shell_files() { ls 5g-roaming scripts/*.sh tools/*.sh roles/*.sh lab/shared.startup; }; shell_files | xargs shellcheck -s bash -S warning -x' ;;
+		shell) run shell bash -c 'shell_files() { ls 5g-sip scripts/*.sh tools/*.sh roles/*.sh images/*.sh lab/shared.startup; }; shell_files | xargs shellcheck -s bash -S warning -x' ;;
 		python) run python ruff check --no-cache . ;;
 		tests) run tests env PYTHONDONTWRITEBYTECODE=1 pytest -p no:cacheprovider ;;
 		lab) run lab python3 scripts/genlab.py --check
