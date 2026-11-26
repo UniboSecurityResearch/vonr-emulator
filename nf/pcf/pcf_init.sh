@@ -34,6 +34,16 @@ sed -i 's|MONGO_IP|'$MONGO_IP'|g' install/etc/open5gs/pcf.yaml
 sed -i 's|MAX_NUM_UE|'$MAX_NUM_UE'|g' install/etc/open5gs/pcf.yaml
 
 sleep 10
+# VoNR Emulator: the policies of the roamers of the other operators (their SUPI ranges), from roaming-policy.yaml
+: > /tmp/roaming-policies.yaml
+for o in $OPERATORS; do
+	[ "$o" = "$OP" ] && continue
+	v=${o^^}_MCC; mcc=${!v}; v=${o^^}_MNC; mnc=${!v}
+	sed "s|SUPI_RANGE|$mcc${mnc}0000000000-$mcc${mnc}9999999999|" /mnt/pcf/roaming-policy.yaml >> /tmp/roaming-policies.yaml
+done
+awk '/^ROAMING_POLICIES$/ { while ((getline l < "/tmp/roaming-policies.yaml") > 0) print l; next } { print }' \
+	install/etc/open5gs/pcf.yaml > install/etc/open5gs/pcf.yaml.tmp && mv install/etc/open5gs/pcf.yaml.tmp install/etc/open5gs/pcf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-pcfd "$@"
 

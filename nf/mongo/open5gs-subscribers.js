@@ -1,6 +1,6 @@
 // Provisioning of the 5G subscribers of one operator in Open5GS (database "open5gs", collection "subscribers"),
-// as entered from the WebUI: UE1..UE<UE_COUNT> and ACC1..ACC<ACC_COUNT> (the 5G access of the roamers of other
-// operators) with the keys of the operator and two PDU sessions:
+// as entered from the WebUI: UE1..UE<UE_COUNT> and the subscribers roaming in other networks (ABROAD) with the keys
+// of the operator and two PDU sessions:
 //   internet: IPv4, 5QI 9, ARP 8, AMBR 1 Gbps (configured but not opened by the UEs of the lab)
 //   ims     : IPv4, 5QI 5, ARP 1, AMBR DL/UL 3850/1530 Kbps, static address UE<n>_IPV4_IMS
 // Capability/Vulnerability = Disabled (Open5GS 5GC encoding: 1 = Disabled, 2 = Enabled).
@@ -59,6 +59,8 @@ function session(name, qi, arpLevel, dl, ul, unit, ueIpv4, pccRules) {
   };
   // static IP assigned by the SMF to the UE ("UE IPv4 Address" field of the WebUI)
   if (ueIpv4) s.ue = { ipv4: ueIpv4 };
+  // 5G roaming: the session of a roamer is served by the visited network (local breakout)
+  s.lbo_roaming_allowed = true;
   return s;
 }
 
@@ -103,13 +105,18 @@ function subscriber(p) {
   };
 }
 
-// the UEs of the operator (UE<n>) and the access subscriptions of the roamers of other operators (ACC<m>)
+// the UEs of the operator (UE<n>) and its subscribers roaming in other networks (UE<n> for n in ABROAD): these are
+// authenticated by this operator through the SEPPs, and their sessions are served by the visited network (local
+// breakout, lbo_roaming_allowed)
 const subs = [];
 for (let i = 1; i <= Number(env.UE_COUNT || 0); i++) subs.push('UE' + i);
-for (let i = 1; i <= Number(env.ACC_COUNT || 0); i++) subs.push('ACC' + i);
+for (const n of (env.ABROAD || '').split(' ').filter(Boolean)) subs.push('UE' + n);
 for (const p of subs) {
   const doc = subscriber(p);
   if (!doc.imsi) continue;
+  // a roamer with a home-routed session: its sessions anchored in this network (H-SMF)
+  if (env[p + '_LBO'] === '0')
+    for (const sl of doc.slice) for (const s of sl.session) s.lbo_roaming_allowed = false;
   db.subscribers.replaceOne({ imsi: doc.imsi }, doc, { upsert: true });
   print(`[open5gs] subscriber ${doc.imsi} (MSISDN ${doc.msisdn[0]}) provisioned`);
 }

@@ -4,7 +4,7 @@
  {
      if (oldState == ECmState::CM_CONNECTED && newState == ECmState::CM_IDLE)
      {
-+        // 5G-sip: the user-plane resources of the PDU sessions are released with the connection
++        // VoNR Emulator: the user-plane resources of the PDU sessions are released with the connection
 +        m_sm->onUserPlaneReleased();
 +
          // 5.5.1.2.7 Abnormal cases in the UE (in registration)
@@ -17,7 +17,7 @@
      // TODO
      switchCmState(ECmState::CM_IDLE);
 +
-+    // 5G-sip: a release of the RRC connection before the Service Accept (5.6.1.7 a) aborts the service request
++    // VoNR Emulator: a release of the RRC connection before the Service Accept (5.6.1.7 a) aborts the service request
 +    // procedure; it starts again if uplink user data are still pending (before, the UE waited for T3517 and then
 +    // never asked again: data already pending do not change the uplink data status)
 +    if (m_mmState == EMmState::MM_SERVICE_REQUEST_INITIATED)
@@ -39,7 +39,7 @@
          return rc;
      m_lastServiceRequest = std::move(request);
      m_lastServiceReqCause = reqCause;
-+    // 5G-sip: the sessions whose user plane this request asks to establish again
++    // VoNR Emulator: the sessions whose user plane this request asks to establish again
 +    if (m_lastServiceRequest->uplinkDataStatus.has_value())
 +        m_sm->m_upRequested = m_lastServiceRequest->uplinkDataStatus->psi;
 +    else
@@ -62,7 +62,7 @@
 +                reactivated[item.pduSessionId] = false;
 +        }
      }
-+    // 5G-sip: the user plane of the sessions in the Uplink data status of the request is established again
++    // VoNR Emulator: the user plane of the sessions in the Uplink data status of the request is established again
 +    m_sm->onUserPlaneReactivated(reactivated);
 +    m_sm->m_upRequested.reset();
  
@@ -75,7 +75,7 @@
                      m_timers->t3525.start();
              }
 +
-+            // 5G-sip: ask again for the user plane of the sessions with uplink data still pending
++            // VoNR Emulator: ask again for the user plane of the sessions with uplink data still pending
 +            if (m_cmState == ECmState::CM_IDLE && m_sm->anyUplinkDataPending())
 +                serviceRequestRequiredForData();
          }
@@ -97,7 +97,7 @@
      });
  }
  
-+// 5G-sip: the network releases the user-plane resources of the PDU sessions with the access network connection
++// VoNR Emulator: the network releases the user-plane resources of the PDU sessions with the access network connection
 +// (RRC release, radio link failure): uplink data for a session then needs a Service Request with the Uplink data
 +// status, also when the UE is again in 5GMM-CONNECTED mode for signalling only (TS 24.501 5.6.1.1)
 +void NasSm::onUserPlaneReleased()
@@ -126,7 +126,7 @@
          return;
  
 -    if (m_mm->m_cmState == ECmState::CM_CONNECTED)
-+    // 5G-sip: CM-CONNECTED is not enough, the user-plane resources of the session must be established too
++    // VoNR Emulator: CM-CONNECTED is not enough, the user-plane resources of the session must be established too
 +    if (m_mm->m_cmState == ECmState::CM_CONNECTED && !m_pduSessions[psi]->userPlaneDown)
      {
 -        // TODO: We should also check if radio resources are established by RRC.
@@ -140,7 +140,7 @@
      NasMm *m_mm;
  
      std::array<PduSession *, 16> m_pduSessions{};
-+    std::bitset<16> m_upRequested{}; // 5G-sip: sessions in the Uplink data status of the last Service Request
++    std::bitset<16> m_upRequested{}; // VoNR Emulator: sessions in the Uplink data status of the last Service Request
      std::array<ProcedureTransaction, 255> m_procedureTransactions{};
      // 5G-MCPTT: QoS rules of each PDU session, to classify the uplink packets (QFI)
      std::array<std::vector<qos::QosRule>, 16> m_ulRules{};
@@ -159,7 +159,7 @@
  
      EPsState psState{};
      bool uplinkPending{};
-+    // 5G-sip: the user-plane resources of the session were released (the UE went to CM-IDLE) and have not been
++    // VoNR Emulator: the user-plane resources of the session were released (the UE went to CM-IDLE) and have not been
 +    // established again: uplink data needs a Service Request with the Uplink data status, also in CM-CONNECTED
 +    bool userPlaneDown{};
  

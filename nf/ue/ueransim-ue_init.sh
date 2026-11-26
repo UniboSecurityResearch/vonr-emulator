@@ -29,22 +29,24 @@
 IP_ADDR=$(awk 'END{print $1}' /etc/hosts)
 export IP_ADDR
 
-cp /mnt/ueransim/${COMPONENT_NAME}.yaml /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|MNC|'$MNC'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|MCC|'$MCC'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
+# VoNR Emulator: one configuration per nr-ue process of the device (UE_CONFIG: the roamers of each home operator)
+CFG=/UERANSIM/config/${UE_CONFIG:-$COMPONENT_NAME}.yaml
+cp /mnt/ueransim/${COMPONENT_NAME}.yaml "$CFG"
+sed -i 's|MNC|'$MNC'|g' "$CFG"
+sed -i 's|MCC|'$MCC'|g' "$CFG"
 
-sed -i 's|UE1_KI|'$UE1_KI'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|UE1_OPC|'$UE1_OPC'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|UE1_AMF|'$UE1_AMF'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|UE1_IMEISV|'$UE1_IMEISV'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|UE1_IMEI|'$UE1_IMEI'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|UE1_IMSI|'$UE1_IMSI'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
-sed -i 's|NR_GNB_IP|'$NR_GNB_IP'|g' /UERANSIM/config/${COMPONENT_NAME}.yaml
+sed -i 's|UE1_KI|'$UE1_KI'|g' "$CFG"
+sed -i 's|UE1_OPC|'$UE1_OPC'|g' "$CFG"
+sed -i 's|UE1_AMF|'$UE1_AMF'|g' "$CFG"
+sed -i 's|UE1_IMEISV|'$UE1_IMEISV'|g' "$CFG"
+sed -i 's|UE1_IMEI|'$UE1_IMEI'|g' "$CFG"
+sed -i 's|UE1_IMSI|'$UE1_IMSI'|g' "$CFG"
+sed -i 's|NR_GNB_IP|'$NR_GNB_IP'|g' "$CFG"
 
 # Kathara: nr-ue in the foreground (supervised by lab_nr_ue of shared.startup, see roles/ue.sh)
 # instead of the `./nr-ue ... & exec bash` used with docker compose
 cd /UERANSIM/build || exit 1
-exec ./nr-ue -c ../config/${COMPONENT_NAME}.yaml "$@"
+exec ./nr-ue -c "$CFG" "$@"
 
 # Sync docker time
 #ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone

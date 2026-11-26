@@ -11,7 +11,7 @@ RUN apt-get update && \
 	apt-get -y install tcpdump iproute2 net-tools iputils-ping procps dnsutils bind9 && \
 	rm -rf /var/lib/apt/lists/*
 
-LABEL org.opencontainers.image.title="5g-sip/dns" \
-      org.opencontainers.image.description="BIND9 with the IMS/EPC zones of the lab - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/dns" \
+      org.opencontainers.image.description="BIND9 with the IMS/EPC zones of the lab - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

@@ -3,7 +3,8 @@
 # probes of an operator's core see it.
 #
 #   ./scripts/capture.sh start <run>   tcpdump on every IMS network function (P/I/S-CSCF, application servers,
-#                                      gateways, MSC server, IBCF): lab/shared/runs/<run>/pcap/<device>.pcap
+#                                      gateways, MSC server, IBCF, SLEVOOSP, LBIMP):
+#                                      lab/shared/runs/<run>/pcap/<device>.pcap
 #   ./scripts/capture.sh stop <run>    stops the captures (files left to the owner of the lab folder)
 #
 # Every device captures only what it sends (-Q out) on all its interfaces: each message of the core is in the
@@ -13,13 +14,14 @@
 # servers, IBCF), 5070 (conference focus), 4060 (I-CSCF) and 6060 (S-CSCF), with the IP fragments of the large messages.
 source "$(dirname "$0")/lib.sh"
 
-ROLES="pcscf icscf scscf mtas asli mrf gtw msc ibcf ecscf bccas atcf"
+ROLES="pcscf icscf scscf mtas asli mrf gtw msc ibcf ecscf bccas atcf slevoosp lbimp"
 FILTER='((udp or tcp) and (port 5060 or port 5070 or port 4060 or port 6060)) or (ip[6:2] & 0x1fff != 0)'
 
 devices() {
 	local op r
 	for op in $(sed -nE 's/^OPERATORS="?([^"]*)"?$/\1/p' "$LAB_DIR/shared/env/common.env"); do
-		for r in $ROLES; do echo "${op}_$r"; done
+		# the devices of the lab (SLEVOOSP and LBIMP only in the operators interconnected with other providers)
+		for r in $ROLES; do [ -f "$LAB_DIR/${op}_$r.startup" ] && echo "${op}_$r"; done
 	done
 }
 

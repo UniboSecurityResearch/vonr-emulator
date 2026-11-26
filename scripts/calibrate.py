@@ -24,6 +24,9 @@ setup) and for the anomalies, and finds the weights whose mixture is closest to 
     the scope, group and setup of the call. The anomalies are fitted as shares of the anomalous flows, as a run
     produces them, and turned into weights of the calls with the anomalous flows that each gives per call (more than
     one when the legs are split, fewer when it often has no visible effect);
+  - the shares of the calls whose INVITE the S-CSCF authenticates (407) and of the calls with a lawful interception
+    target: taken from the corpus as they are; the calls with a target are left out of the signatures (the
+    SIP-Classifier corpus has none: the ASLI always answers 500);
   - the share of the calls with an anomaly: the one that gives the share of anomalous flows asked (--anomalous-share),
     given how many anomalous flows an anomaly gives per call and how often it has no visible effect. The balance of
     the classes of the corpus is not calibrated: a corpus curated for validation (as the SIP-Classifier one) has as
@@ -147,7 +150,8 @@ def corpus_features(path):
 
 def load_runs(names):
     """The rows of the dialogs of the runs planned with scopes and groups, each with the variant weights of its run
-    (_pv), and the anomalies planned in them."""
+    (_pv), and the anomalies planned in them; without the calls with a lawful interception target (the generator
+    draws them with the share of the corpus, see calibrate)."""
     rows, planned, used = [], collections.Counter(), []
     for name in names:
         plan_p = os.path.join(RUNS, name, "plan.json")
@@ -162,8 +166,12 @@ def load_runs(names):
             vw[LEGACY.get(v, (v,))[0]] += x
         pv = normalized(dict(vw))
         used.append(name)
-        planned.update(c["anomaly"] for c in plan["calls"] if c.get("anomaly"))
+        targets = set(plan.get("li_targets", ()))
+        li = {c["id"] for c in plan["calls"] if targets & {c["caller"], c["callee"], c.get("forward_to")}}
+        planned.update(c["anomaly"] for c in plan["calls"] if c.get("anomaly") and c["id"] not in li)
         for r in csv.DictReader(open(dial_p)):
+            if r["call"] in li:
+                continue
             r["_run"] = name
             if not r.get("setup"):
                 r["variant"], r["setup"] = LEGACY.get(r["variant"], (r["variant"], "precondition"))
@@ -393,6 +401,20 @@ def calibrate(args):
     den = m - share * (m + i) + share
     fraction = min(1.0, max(0.0, share / den)) if den > 0 else share
 
+    # the share of the calls from a P-CSCF whose INVITE the S-CSCF authenticates (407 then the INVITE again): taken
+    # from the corpus as it is, the generator draws it for the calls of a 5G caller in its home network
+    def challenged(flows):
+        orig = [fl for fl in flows if fl.startswith("PCSCF,SCSCF,I:")]
+        return round(sum("SCSCF,PCSCF,I-407" in fl.split(":")[:4] for fl in orig) / len(orig), 4) if orig else None
+
+    # the share of the flows through the ASLI in which it stays in the session (a lawful interception target among
+    # the parties: the ASLI sends the INVITE on instead of answering 500), taken from the corpus as it is like the
+    # 407; the signatures are of the calls without a target (load_runs)
+    def intercepted(flows):
+        asli = [features.steps(fl) for fl in flows if "ASLI" in fl]
+        return round(sum(any(a == "ASLI" and m == "I" for a, _b, m in st) for st in asli) / len(asli), 4) \
+            if asli else None
+
     profile = {
         "name": args.name,
         "description": f"weights calibrated on the aggregate features of {os.path.basename(args.dataset)} "
@@ -400,7 +422,9 @@ def calibrate(args):
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "variants": pct(w["variants"]), "anomalies": pct(wa["anomalies"]),
         **{d: pct(w[d]) for d in DIMS},
-        "anomalous": {d: pct(wa[d]) for d in DIMS},
+        "anomalous": dict({d: pct(wa[d]) for d in DIMS}, challenged=challenged(anomalous),
+                          intercepted=intercepted(anomalous)),
+        "challenged": challenged(valid), "intercepted": intercepted(valid),
         "anomaly_fraction": round(fraction, 4), "anomalous_share": share,
         "corpus": {"valid": len(valid), "anomalous": len(anomalous), "anomalous_share": round(corpus_share, 4),
                    "with_network_functions_not_in_the_lab": other},
@@ -428,6 +452,10 @@ def calibrate(args):
     print(f"distance: valid {profile['error']['valid']}, anomalous {profile['error']['anomalous']}")
     for d in DIMS:
         print(f"{d}: valid {profile[d]}, anomalous {profile['anomalous'][d]}")
+    print(f"calls of a 5G caller authenticated by the S-CSCF (407): valid {profile['challenged']}, anomalous "
+          f"{profile['anomalous']['challenged']}")
+    print(f"calls with a lawful interception target (the ASLI in the session): valid {profile['intercepted']}, "
+          f"anomalous {profile['anomalous']['intercepted']}")
     print(f"calls with an anomaly: {profile['anomaly_fraction']} (anomalous flows: {share}; in the corpus "
           f"{corpus_share:.3f}, not calibrated)")
     missing = profile["signatures"]["missing_variants"] + profile["signatures"]["missing_anomalies"]

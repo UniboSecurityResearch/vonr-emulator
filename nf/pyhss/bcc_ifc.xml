@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 5G-sip: iFC template of the MMTel subscribers members of a BCC group (PyHSS Jinja2 template; IMS_DOMAIN is set by pyhss_init.sh).
+<!-- VoNR Emulator: iFC template of the MMTel subscribers members of a BCC group (PyHSS Jinja2 template;
+     IMS_DOMAIN is set by pyhss_init.sh).
      The S-CSCF of the lab evaluates the criteria in its script (scscf/ifc.cfg): lower priority first; with
      DefaultHandling 0 (SESSION_CONTINUED) a 408 or 5xx of the AS, or no answer, continues with the next one. -->
 <IMSSubscription>

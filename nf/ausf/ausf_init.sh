@@ -32,6 +32,9 @@ sed -i 's|SCP_IP|'$SCP_IP'|g' install/etc/open5gs/ausf.yaml
 sed -i 's|NRF_IP|'$NRF_IP'|g' install/etc/open5gs/ausf.yaml
 sed -i 's|MAX_NUM_UE|'$MAX_NUM_UE'|g' install/etc/open5gs/ausf.yaml
 
+# VoNR Emulator: the 3GPP name of the NF (TS 23.003 clause 28.3.2.3), reached through the SEPPs from another PLMN
+sed -i 's|AUSF_FQDN|ausf.'$FQDN_5GC'|g' install/etc/open5gs/ausf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-ausfd "$@"
 

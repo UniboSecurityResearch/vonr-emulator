@@ -80,6 +80,8 @@ def row(part, g, c, cid, anomaly, anomaly_nf, applied, final):
         "scope": c.get("scope", ""),
         "group": c.get("group", ""),
         "setup": c.get("setup", ""),
+        "challenged": c.get("challenged", ""),
+        "intercepted": c.get("intercepted", ""),
         "anomaly": anomaly or "",
         "anomaly_nf": anomaly_nf if anomaly else "",
         "faults_applied": len(applied),
@@ -89,6 +91,8 @@ def row(part, g, c, cid, anomaly, anomaly_nf, applied, final):
         "start": round(part[0][0], 6),
         "duration": round(part[-1][0] - part[0][0], 6),
         "length": len(part),
+        # the time of every message of the flow from the first one, in milliseconds (the captures, at the sender)
+        "times": " ".join(f"{(st[0] - part[0][0]) * 1000:.1f}" for st in part),
         "call_ids": " ".join(sorted({st[6] for st in part})),
         "icids": " ".join(sorted(g["icids"])),
     }
@@ -186,9 +190,9 @@ def main():
         w.writerow(["Replaced Signalling Description", "label"])
         for r in rows:
             w.writerow([r["flow"], r["class"]])
-    cols = ["call", "class", "variant", "orig_op", "term_op", "roaming", "scope", "group", "setup", "anomaly",
-            "anomaly_nf", "faults_applied",
-            "final", "expected", "operators", "start", "duration", "length", "call_ids", "icids", "flow"]
+    cols = ["call", "class", "variant", "orig_op", "term_op", "roaming", "scope", "group", "setup", "challenged",
+            "intercepted", "anomaly", "anomaly_nf", "faults_applied",
+            "final", "expected", "operators", "start", "duration", "length", "times", "call_ids", "icids", "flow"]
     with open(os.path.join(out_dir, "dialogs.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()

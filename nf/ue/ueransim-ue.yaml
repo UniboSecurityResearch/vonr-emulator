@@ -36,7 +36,7 @@ uacAcc:
   class14: false
   class15: false
 
-# Initial PDU sessions to be established (5G-sip: only the ims one, for the IMS clients of ue-agent)
+# Initial PDU sessions to be established (VoNR Emulator: only the ims one, for the IMS clients of ue-agent)
 sessions:
   - type: 'IPv4'
     apn: 'ims'

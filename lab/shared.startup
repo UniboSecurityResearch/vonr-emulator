@@ -24,6 +24,16 @@ op=${dev%%_*}
 	[ -f /shared/env/run.env ] && cat /shared/env/run.env
 	echo "DEVICE=$dev"
 } > /etc/lab.env
+# VoNR Emulator: the 3GPP names of the 5G core NFs of the operator (TS 23.003 clause 28.3.2.3,
+# <nf>.5gc.mnc<MNC>.mcc<MCC>.
+# 3gppnetwork.org): the NFs that the other operators reach through the SEPPs register in the NRF with them
+if [ -n "$op" ]; then
+	(set -a; . /etc/lab.env
+	for nf in nrf scp ausf udm udr pcf bsf nssf smf amf sepp; do
+		v=${nf^^}_IP
+		[ -n "${!v}" ] && echo "${!v} $nf.$FQDN_5GC"
+	done) >> /etc/hosts
+fi
 
 # lab_supervise <command...>: runs a daemon of the lab again when it exits (the Python network functions)
 cat > /usr/local/bin/lab_supervise << 'EOF'
@@ -36,14 +46,16 @@ done
 EOF
 chmod +x /usr/local/bin/lab_supervise
 
-# lab_nr_ue <count>: the UERANSIM UEs of a device (UE1..UE<count> of the environment, one nr-ue process), started
-# again when nr-ue exits or when not all of them have their ims PDU session (uesimtun interfaces) within
+# lab_nr_ue <count> [addresses]: the UERANSIM UEs of a device (UE1..UE<count> of the environment, one nr-ue
+# process), started again when nr-ue exits or when not all of them have their ims PDU session (uesimtun interfaces,
+# with one of the addresses, a regular expression, when the device runs more nr-ue processes) within
 # UE_ATTACH_TIMEOUT seconds. The gNB starts before the AMF can take its NG Setup and is restarted until it succeeds
 # (gnb-supervisor): a UE that selects the new cell before NAS has selected the PLMN again takes it as acceptable,
 # not suitable, and stays in MM-DEREGISTERED/LIMITED-SERVICE until nr-ue restarts.
 cat > /usr/local/bin/lab_nr_ue << 'EOF'
 #!/bin/bash
 count=${1:?count}
+match=${2:-.}
 timeout=${UE_ATTACH_TIMEOUT:-90}
 while true; do
 	/mnt/ueransim/ueransim-ue_init.sh -n "$count" &
@@ -51,7 +63,7 @@ while true; do
 	n=0
 	for ((t = 0; t < timeout; t += 2)); do
 		kill -0 "$pid" 2> /dev/null || break
-		n=$(ip -4 -o addr show | grep -c uesimtun)
+		n=$(ip -4 -o addr show | grep uesimtun | grep -cE "$match")
 		((n >= count)) && break
 		sleep 2
 	done
@@ -138,6 +150,17 @@ lab_tun() {
 	mkdir -p /dev/net
 	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
 	chmod 666 /dev/net/tun
+	# the routing tables of the TUN interfaces of UERANSIM (rt_uesimtunN, one per PDU session), declared before its
+	# processes start: each nr-ue adds a missing one with the first free id, so two nr-ue of a device (the roaming UEs
+	# of two home operators) that add theirs at the same time give two tables the same id, and the sessions of both
+	# take the same route (their uplink leaves on the tunnel of another UE and is lost)
+	if [ -d /etc/iproute2 ]; then
+		local i
+		for i in $(seq 0 31); do
+			grep -qE "[[:space:]]rt_uesimtun$i\$" /etc/iproute2/rt_tables 2>/dev/null ||
+				printf '%d\trt_uesimtun%d\n' $((1000 + i)) "$i" >> /etc/iproute2/rt_tables
+		done
+	fi
 }
 
 # lab_op_var <op> <name>: a parameter of another operator (A_IBCF_IPX_IP for lab_op_var a IBCF_IPX_IP)

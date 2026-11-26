@@ -12,7 +12,8 @@ Plan entries (JSON, written by the generator):
            "precondition": true, "rel100": true, "anonymous": false, "cancel_after": <s>, "talk": <s>,
            "hangup": "caller"|"callee", "hold": [<s>, <s>], "dtmf": <s>, "update": <s>, "ua_fault": {...}}
   callee: {"id", "t", "role": "callee", "line", "from": <number or "">, "answer": "accept"|"busy"|"decline"|
-           "noanswer"|"unavailable"|"reject", "code", "ring": <s>, "talk": <s>, "hangup", "ua_fault": {...}}
+           "noanswer"|"unavailable"|"reject", "code", "ring": <s>, "talk": <s>, "hangup", "ua_fault": {...},
+           "early_media": true (a 183 with the answer instead of the 180, e.g. the ringback tone of a network)}
 ua_fault (anomalies of the user equipment): no_ack, no_prack, no_update, double_bye, no_bye_response,
   bye_before_ack, wrong_rack, malformed_sdp, cancel_after_answer, no_answer_prack (UAS: never answers the PRACK),
   radio_loss (seconds after the answer: the UE leaves the coverage, no more media and no answer to the requests).
@@ -25,6 +26,7 @@ import socket
 import struct
 import time
 
+from . import aka
 from . import sdp as sdpmod
 from . import sip as s
 
@@ -161,6 +163,7 @@ class Line:
         self.next_hop = None         # (ip, port) of the first hop
         self.registered = True
         self.pani = None
+        self.digest_password = None  # SIP digest password, when the S-CSCF authenticates the INVITEs (407)
 
     def contact(self):
         c = f"<sip:{self.contact_user}@{self.ep.ip}:{self.ep.port}>"
@@ -200,6 +203,7 @@ class Line:
         body = call.sess.build(preconditions=call.precondition)
         if call.fault.get("malformed_sdp"):
             body = body.replace("m=audio", "m=audio  abc", 1)
+        call.invite_hdrs, call.invite_body = hdrs, body
         m = dlg.build("INVITE", headers=hdrs, body=body)
         call.invite = m
         call.state = "calling"
@@ -274,8 +278,24 @@ class Line:
             call.start_media()
             self._schedule_talk(call)
             return
+        if resp.code in (401, 407) and self.digest_password and not getattr(call, "authenticated", False):
+            return self._authenticate(call, resp)
         call.log("final", code=resp.code)
         call.end("failure", resp.code)
+
+    def _authenticate(self, call, resp):
+        """A 407 (or 401) to the INVITE: the INVITE again, with the credentials of the SIP digest password (the ACK of
+        the 407 left with its transaction)."""
+        call.authenticated = True
+        ch = aka.challenge(resp.get("Proxy-Authenticate" if resp.code == 407 else "WWW-Authenticate") or "")
+        qop = "auth" if "auth" in ch.get("qop", "").split(",") else None
+        cred = aka.authorization(self.number, ch.get("realm", ""), ch.get("nonce", ""), call.invite.ruri, "INVITE",
+                                 self.digest_password.encode(), qop=qop, algorithm="MD5")
+        hdrs = list(call.invite_hdrs) + [("Proxy-Authorization" if resp.code == 407 else "Authorization", cred)]
+        call.invite = call.dlg.build("INVITE", headers=hdrs, body=call.invite_body)
+        call.log("authenticate", code=resp.code)
+        call.invite_tx = self.ep.stack.request(call.invite, call.dlg.dest(),
+                                               lambda tx, r: self._uac_response(call, tx, r))
 
     def _cancel_late(self, call):
         # CANCEL racing with the 2xx (the UE pressed the red button as the callee answered)
@@ -500,11 +520,16 @@ class Line:
         if call.ended:
             return
         call.state = "early"
+        # early media: a 183 with the answer instead of the 180 (reliable: the 200 then carries no answer again)
+        early = bool(call.plan and call.plan.get("early_media"))
+        code, body = (183, self._answer_sdp(call, False)) if early else (180, None)
         if call.rel100:
-            self._reliable(call, 180)
+            self._reliable(call, code, body)
             call.waiting = "prack180"
+            call.early_answer = early
         else:
-            resp = call.invite.req.response(180, to_tag=call.dlg.local_tag, headers=[("Contact", self.contact())])
+            resp = call.invite.req.response(code, to_tag=call.dlg.local_tag, headers=[("Contact", self.contact())],
+                                            body=body or "")
             self.ep.stack.reply(call.invite, resp)
             self._after_ring(call)
 
@@ -517,7 +542,7 @@ class Line:
     def _answer(self, call):
         if call.ended or call.answered or call.invite.final:
             return
-        body = "" if call.precondition else self._answer_sdp(call, False)
+        body = "" if call.precondition or getattr(call, "early_answer", False) else self._answer_sdp(call, False)
         resp = call.invite.req.response(200, to_tag=call.dlg.local_tag,
                                         headers=[("Contact", self.contact()), ("Allow", ALLOW),
                                                  ("Supported", "100rel, precondition, timer")], body=body)
@@ -627,6 +652,7 @@ class Endpoint:
         self.rtp_next = rtp_base
         self.rtp_base = rtp_base
         self.faults = None           # imslab.faults.Faults of a network function with lines (the MSC server)
+        self.planned = []            # timers of the calls of the plan still to start
 
     def next_port(self):
         p = self.rtp_next
@@ -724,10 +750,23 @@ class Endpoint:
             if not line or p["t"] < now - 2:
                 continue
             if p["role"] == "caller":
-                self.loop.call_at(p["t"], line.originate, p)
+                self.planned.append(self.loop.call_at(p["t"], line.originate, p))
             else:
                 line.expect.append(p)
             n += 1
+        return n
+
+    def drop_plan(self):
+        """The entries of the plan still to come, dropped when the run is over or interrupted: the calls not started
+        yet and the incoming calls not arrived (else an interrupted run would go on calling into the next one)."""
+        now = time.time()
+        n = sum(1 for t in self.planned if not t.cancelled and t.when > now)
+        for t in self.planned:
+            t.cancel()
+        self.planned = []
+        for line in self.lines.values():
+            n += len(line.expect)
+            line.expect.clear()
         return n
 
 

@@ -36,11 +36,14 @@ class UeEndpoint(ua.Endpoint):
         self.imsi, self.msisdn = ident["imsi"], ident["msisdn"]
         self.k, self.opc, self.imei = ident["k"], ident["opc"], ident.get("imei", "")
         self.domain = ident["domain"]
+        # the P-CSCF of the UE: of this network, or of the home network for a roamer with a home-routed session
+        self.pcscf = (ident["pcscf"], 5060) if ident.get("pcscf") else PCSCF
         super().__init__(loop, ident["ip"], 5060, log, name=ident["name"], rtp_base=40000)
         self.line = self.add_line(ua.Line(self, self.msisdn, f"sip:{self.msisdn}@{self.domain}", self.domain,
                                           contact_user=self.imsi, imsi=self.imsi))
         self.line.pani = f"3GPP-NR-FDD; nrcgi={ENV['MCC']}{ENV['MNC']}000000010"
-        self.line.next_hop = PCSCF
+        self.line.digest_password = ident.get("digest")
+        self.line.next_hop = self.pcscf
         self.line.registered = False
         self.impu = f"sip:{self.imsi}@{self.domain}"
         self.impi = f"{self.imsi}@{self.domain}"
@@ -64,7 +67,7 @@ class UeEndpoint(ua.Endpoint):
         m.add("Supported", "path, gruu")
         m.add("Allow", ua.ALLOW)
         m.add("P-Access-Network-Info", self.line.pani)
-        self.stack.request(m, PCSCF, lambda tx, r: self._reg_response(r, expires))
+        self.stack.request(m, self.pcscf, lambda tx, r: self._reg_response(r, expires))
 
     def _reg_response(self, resp, expires):
         if resp is None:
@@ -86,7 +89,7 @@ class UeEndpoint(ua.Endpoint):
                 return
             self.line.registered = True
             # route set of the originating requests: the P-CSCF and the Service-Route (TS 24.229 clause 5.1.2A.1)
-            self.line.route = [f"<sip:{PCSCF[0]}:{PCSCF[1]};lr>"] + resp.values("Service-Route")
+            self.line.route = [f"<sip:{self.pcscf[0]}:{self.pcscf[1]};lr>"] + resp.values("Service-Route")
             self.event("register", ue=self.name, code=resp.code, impu=self.impu,
                        associated=resp.values("P-Associated-URI"))
             self.loop.call_later(EXPIRES * 0.8, self.register)
@@ -106,16 +109,18 @@ def main():
     loop = s.Loop()
     idents = []
     if "--roamers" in sys.argv:
-        # subscribers of other operators roaming here: home identities, access of this network (ACC<m>)
+        # subscribers of other operators roaming here: their home identities, an address of this network
         for m in range(1, int(ENV.get("ROAM_COUNT", "0")) + 1):
             idents.append({"n": m, "name": f"roam{m}", "imsi": ENV[f"ROAM{m}_IMSI"], "msisdn": ENV[f"ROAM{m}_MSISDN"],
-                           "k": ENV[f"ROAM{m}_KI"], "opc": ENV[f"ROAM{m}_OPC"], "imei": ENV.get(f"ACC{m}_IMEI", ""),
-                           "ip": ENV[f"ROAM{m}_IPV4_IMS"], "domain": ENV[f"ROAM{m}_DOMAIN"]})
+                           "k": ENV[f"ROAM{m}_KI"], "opc": ENV[f"ROAM{m}_OPC"], "imei": ENV.get(f"ROAM{m}_IMEI", ""),
+                           "ip": ENV[f"ROAM{m}_IPV4_IMS"], "domain": ENV[f"ROAM{m}_DOMAIN"],
+                           "pcscf": ENV.get(f"ROAM{m}_PCSCF_IP")})
     else:
         for n in range(1, int(ENV.get("UE_COUNT", "1")) + 1):
             idents.append({"n": n, "name": f"ue{n}", "imsi": ENV[f"UE{n}_IMSI"], "msisdn": ENV[f"UE{n}_MSISDN"],
                            "k": ENV[f"UE{n}_KI"], "opc": ENV[f"UE{n}_OPC"], "imei": ENV.get(f"UE{n}_IMEI", ""),
-                           "ip": ENV[f"UE{n}_IPV4_IMS"], "domain": DOMAIN})
+                           "ip": ENV[f"UE{n}_IPV4_IMS"], "domain": DOMAIN,
+                           "digest": ENV.get(f"UE{n}_DIGEST_PASSWORD")})
     wanted = {i["ip"]: i for i in idents}
     eps = []
     started = set()

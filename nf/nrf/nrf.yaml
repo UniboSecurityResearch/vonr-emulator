@@ -19,5 +19,5 @@ nrf:
           mnc: MNC
     sbi:
       server:
-      - address: NRF_IP
+      - address: NRF_FQDN
         port: 7777

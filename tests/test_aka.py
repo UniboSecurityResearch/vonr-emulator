@@ -34,3 +34,11 @@ def test_challenge_and_digest():
     ha2 = hashlib.md5(b"REGISTER:sip:ims.example").hexdigest()
     want = hashlib.md5(f"{ha1}:{ch['nonce']}:{fields['nc']}:{fields['cnonce']}:auth:{ha2}".encode()).hexdigest()
     assert fields["response"] == want and fields["algorithm"] == "AKAv1-MD5"
+
+
+def test_sip_digest_rfc2617():
+    # the example of RFC 2617 clause 3.5 (the SIP digest of the INVITEs the S-CSCF authenticates)
+    from imslab import aka
+    h = aka.authorization("Mufasa", "testrealm@host.com", "dcd98b7102dd2f0e8b11d0f600bfb0c093", "/dir/index.html",
+                          "GET", b"Circle Of Life", qop="auth", algorithm="MD5", cnonce="0a4f113b")
+    assert 'response="6629fae49393a05397450978507c4ef1"' in h and "algorithm=MD5" in h

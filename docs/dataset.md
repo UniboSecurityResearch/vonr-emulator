@@ -4,15 +4,10 @@
 
 ## A run
 
-```bash
-./5g-sip generate --calls 500 --rate 30                            # uncalibrated profile, 30% of the calls with an anomaly
-./5g-sip generate --calls 500 --profile calibrated-sip-classifier  # weights calibrated on a reference corpus
-```
-
-[`scripts/generate.py`](../scripts/generate.py) plans the calls, writes the plans of the user agents and the
-configuration of the services and of the faults, starts the captures, publishes the run, applies the transport
-anomalies in their windows, waits for the last call and exports the dataset. Its options, and how a run is tested:
-[Usage and tests](usage.md#runs-of-the-generator).
+A run (`./vonr generate`, [options](usage.md#runs-of-the-generator)) is done by
+[`scripts/generate.py`](../scripts/generate.py): it plans the calls, writes the plans of the user agents and the
+configuration of the services and of the faults, starts the captures, publishes the run, applies the anomalies of
+the network in their windows, waits for the last call and exports the dataset.
 
 A line (a 5G, CS or PSTN subscriber) takes part in one call at a time; the services of a call (e.g. the forwarding of
 the callee) are active only while its lines are reserved for it. A call with an anomaly draws the anomaly first, then
@@ -32,8 +27,9 @@ the uncalibrated profile and the expected final response of the caller:
 | Basic calls | `basic`, `callee-hangup` |
 | Unsuccessful | `busy` (486), `decline` (603), `cancel-ringing` (487), `unavailable` (480) |
 | Services | `cfu`, `cfb`, `cfnr`, `hold-resume`, `dtmf`, `session-refresh`, `oir`, `acr-rejected` (433), `baoc` (403), `baoc-announcement`, `baic` (603) |
-| Other networks | `to-pstn`, `from-pstn`, `to-cs`, `from-cs`, `cs-to-pstn`, `pstn-to-cs`, `emergency` |
+| Other networks | `to-pstn`, `from-pstn`, `to-cs`, `from-cs`, `cs-to-pstn`, `pstn-to-cs`, `emergency`, `to-pstn-incomplete` (484: a fixed-line number with a digit missing, rejected by the PSTN through the MGCF) |
 | Off-net behaviours | `to-pstn-` and `from-pstn-` followed by `busy`, `decline`, `cancel-ringing`, `unavailable`, `callee-hangup`: the same behaviours on the calls through the MGCF |
+| Other service providers | `pstn-to-provider`, `pstn-to-provider-cancel` (487): transit from the PSTN through the SLEVOOSP of A or B; `provider-to-service`, `pstn-to-service`: towards a service number, through the SLEVOOSP and the LBIMP of its operator |
 | Not in the default mix | `conference` |
 
 Every call also has a **scope**, a **group** and a **setup**, drawn independently of the variant (with the weights of
@@ -41,7 +37,7 @@ the profile, which may give the calls with an anomaly weights of their own) and 
 
 | Dimension | Values |
 |---|---|
-| Scope | `local` (subscribers of one operator in its network, or the PSTN), `inter` (subscribers of two operators, through the IBCFs), `roaming` (a 5G party in a visited network: visited P-CSCF and ATCF, IBCFs) |
+| Scope | `local` (subscribers of one operator in its network, the PSTN, the other service provider), `inter` (subscribers of two operators, through the IBCFs), `roaming` (a 5G party in a visited network with local breakout: visited P-CSCF and ATCF, IBCFs), `roaming-hr` (a 5G party in a visited network with a home-routed session: the P-CSCF of its home network) |
 | Group | `bcc` (a 5G party is a member of the group of the broadcast call control service: the BCCAS in the iFC chain), `none` |
 | Setup | how the caller sets up the session: `precondition` (GSMA IR.92: 183, PRACK and UPDATE before the 180), `no-precondition` (reliable provisional responses, PRACK, without preconditions), `no-100rel` (neither) |
 
@@ -64,6 +60,7 @@ of the network of the lab: the captures and the flows are never edited.
 | Misconfiguration | `mtas-loop`, `dns-missing-peer` | an iFC loop (the MTAS sends the session back without the original dialog identifier, until Max-Forwards runs out); the DNS of the operator of the caller without the records of the domain of the operator of the callee |
 | User equipment (plan) | `ue-no-ack`, `ue-no-prack`, `ue-wrong-rack`, `ue-no-update`, `ue-double-bye`, `ue-bye-before-ack`, `ue-malformed-sdp`, `ue-cancel-race`, `ue-no-bye-answer`, `ue-no-prack-answer`, `ue-radio-loss` | protocol faults of the terminals; `ue-radio-loss`: the UE leaves the coverage (no more media, no answer) and the P-CSCF releases the session when RTPEngine sees no media from it |
 | Transport (netem) | `scscf-loss`, `icscf-delay`, `pcscf-loss`, `ibcf-loss` | loss or delay on the interfaces of the network function |
+| Other service providers | `osp-denied`, `osp-no-answer`, `slevoosp-no-answer`, `lbimp-503` | the clearinghouse refuses the authorisation (403 of the SLEVOOSP: no agreement, no credit) or does not answer (503 of the SLEVOOSP after two attempts), the SLEVOOSP does not answer, the LBIMP has no service platform available (503) |
 
 A fault of a network function applies only to the call it is meant for, within its time window: the network function
 recognises the call by the numbers of the caller and of the callee (`imslab/faults.py`, `parties()`) in the initial
@@ -91,8 +88,10 @@ events; at the end the generator moves it to `runs/`:
 
 - `dataset/dataset.csv`: `Replaced Signalling Description,label`, the columns of the SIP-Classifier code;
 - `dataset/dialogs.csv`: the same flows with their metadata (plan call, variant, operators of the caller and of the
-  callee, roaming, scope, group and setup, anomaly and affected network function, faults applied, final and expected
-  response, length, Call-IDs, IMS charging identifiers).
+  callee, roaming, scope, group and setup, whether the S-CSCF authenticated the INVITE of the caller (`challenged`),
+  whether a party is a lawful interception target (`intercepted`: the ASLI stays in the session), anomaly and affected
+  network function, faults applied, final and expected response, length, the time of every message from the first one
+  in milliseconds (`times`), Call-IDs, IMS charging identifiers).
 
 A flow is the sequence of the messages of one session between the network functions, in time order:
 `<sending NF>,<receiving NF>,<message ID>[-<code>]` joined by `:`. The message identifiers are those of Table II of the

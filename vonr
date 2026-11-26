@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# 5g-sip: command line of the lab. It runs on the host, outside the Kathara lab, and calls the scripts in scripts/.
+# vonr: command line of the lab. It runs on the host, outside the Kathara lab, and calls the scripts in scripts/.
 #
-#   ./5g-sip start [--wait]          starts the lab (kathara lstart); --wait: until every UE is registered
-#   ./5g-sip stop                    stops the lab (kathara lclean of this lab only)
-#   ./5g-sip status                  network functions, gNBs and IMS registrations of every operator
-#   ./5g-sip generate [options]      a run: plan, captures, anomalies, dataset (scripts/generate.py --help)
-#   ./5g-sip export <run>            the dataset of a run again (scripts/export.py)
-#   ./5g-sip calibrate --dataset CSV a profile calibrated on a reference corpus (scripts/calibrate.py)
-#   ./5g-sip calibrate --compare RUN a run next to the corpus of a profile (--profile NAME)
-#   ./5g-sip runs                    the runs (runs/): calls of the plan, flows of the dataset by label
-#   ./5g-sip lab                     lab.conf, startups, device folders and diagrams again from py/topology.py
-#   ./5g-sip connect <device>        shell in a device
-#   ./5g-sip restart <role...>       restarts network functions after a change (scripts/restart-nf.sh)
-#   ./5g-sip check                   development checks (make check)
-#   ./5g-sip images build [...]      the Docker images of the lab from images/ (images/build.sh --help)
-#   ./5g-sip images pull [...]       the images built by the GitLab CI (images/pull.sh)
+#   ./vonr start [--wait]          starts the lab (kathara lstart); --wait: until every UE is registered
+#   ./vonr stop                    stops the lab (kathara lclean of this lab only)
+#   ./vonr status                  network functions, gNBs and IMS registrations of every operator
+#   ./vonr generate [options]      a run: plan, captures, anomalies, dataset (scripts/generate.py --help)
+#   ./vonr export <run>            the dataset of a run again (scripts/export.py)
+#   ./vonr calibrate --dataset CSV a profile calibrated on a reference corpus (scripts/calibrate.py)
+#   ./vonr calibrate --compare RUN a run next to the corpus of a profile (--profile NAME)
+#   ./vonr runs                    the runs (runs/): calls of the plan, flows of the dataset by label
+#   ./vonr lab                     lab.conf, startups, device folders and diagrams again from py/topology.py
+#   ./vonr connect <device>        shell in a device
+#   ./vonr restart <role...>       restarts network functions after a change (scripts/restart-nf.sh)
+#   ./vonr check                   development checks (make check)
+#   ./vonr images build [...]      the Docker images of the lab from images/ (images/build.sh --help)
+#   ./vonr images pull [...]       the published images (images/pull.sh)
+#   ./vonr images push [...]       publishes the images built here, amd64 and arm64 (images/push.sh)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 S="$ROOT/scripts"
@@ -25,7 +26,7 @@ cmd=${1:-help}
 [[ $# -gt 0 ]] && shift
 case $cmd in
 	start)
-		python3 "$S/genlab.py" --check > /dev/null || { echo "lab files out of date: ./5g-sip lab" >&2; exit 1; }
+		python3 "$S/genlab.py" --check > /dev/null || { echo "lab files out of date: ./vonr lab" >&2; exit 1; }
 		# the folders of the devices (configurations and code copied into the devices) from nf/, py/ and roles/
 		python3 "$S/genlab.py" --devices > /dev/null
 		kathara lstart -d "$ROOT/lab" --noterminals
@@ -62,7 +63,7 @@ PY
 		;;
 	lab) python3 "$S/genlab.py" && exec python3 "$ROOT/docs/diagrams.py" ;;
 	connect)
-		[[ -n ${1:-} ]] || { echo "usage: ./5g-sip connect <device>" >&2; exit 2; }
+		[[ -n ${1:-} ]] || { echo "usage: ./vonr connect <device>" >&2; exit 2; }
 		exec kathara connect -d "$ROOT/lab" "$1"
 		;;
 	restart) exec "$S/restart-nf.sh" "$@" ;;
@@ -71,7 +72,8 @@ PY
 		case ${1:-} in
 			build) shift; exec "$ROOT/images/build.sh" "$@" ;;
 			pull) shift; exec "$ROOT/images/pull.sh" "$@" ;;
-			*) echo "usage: ./5g-sip images build|pull ..." >&2; exit 2 ;;
+			push) shift; exec "$ROOT/images/push.sh" "$@" ;;
+			*) echo "usage: ./vonr images build|pull|push ..." >&2; exit 2 ;;
 		esac
 		;;
 	help | -h | --help) usage ;;

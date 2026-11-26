@@ -34,6 +34,9 @@ sed -i 's|MONGO_IP|'$MONGO_IP'|g' install/etc/open5gs/bsf.yaml
 sed -i 's|MAX_NUM_UE|'$MAX_NUM_UE'|g' install/etc/open5gs/bsf.yaml
 
 sleep 10
+# VoNR Emulator: the 3GPP name of the NF (TS 23.003 clause 28.3.2.3), reached through the SEPPs from another PLMN
+sed -i 's|BSF_FQDN|bsf.'$FQDN_5GC'|g' install/etc/open5gs/bsf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-bsfd "$@"
 

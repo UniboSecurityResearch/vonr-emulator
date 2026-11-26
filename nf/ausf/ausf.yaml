@@ -15,7 +15,7 @@ global:
 ausf:
     sbi:
       server:
-        - address: AUSF_IP
+        - address: AUSF_FQDN
           port: 7777
       client:
         nrf:

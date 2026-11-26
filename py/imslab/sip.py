@@ -1,4 +1,4 @@
-"""SIP for the clients and the application servers of the 5G-sip lab.
+"""SIP for the clients and the application servers of the VoNR Emulator lab.
 
   - Msg: parsing and building of SIP messages (compact forms, repeated headers and comma-separated values,
     Content-Length recomputed), from the MC servers of the 5G-MCPTT lab;
@@ -515,7 +515,7 @@ class ServerTx:
 class Stack:
     """SIP over UDP on one address: transactions and the dispatch to the transaction user (tu)."""
 
-    def __init__(self, loop, ip, port, tu, name="5G-sip"):
+    def __init__(self, loop, ip, port, tu, name="VoNR-Emulator"):
         self.loop, self.ip, self.port, self.tu, self.name = loop, ip, port, tu, name
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)

@@ -22,7 +22,7 @@ udm:
         key: /open5gs/install/etc/open5gs/hnet/secp256r1-2.key
     sbi:
       server:
-        - address: UDM_IP
+        - address: UDM_FQDN
           port: 7777
       client:
         nrf:

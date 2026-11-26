@@ -47,7 +47,7 @@ fi
 [ ${#MNC} == 3 ] && IMS_DOMAIN="ims.mnc${MNC}.mcc${MCC}.3gppnetwork.org" || IMS_DOMAIN="ims.mnc0${MNC}.mcc${MCC}.3gppnetwork.org"
 
 cp /mnt/pyhss/config.yaml ./
-# 5G-sip: iFC template of the MMTel subscribers (mmtel_ifc.xml: lawful interception AS and MTAS, originating
+# VoNR Emulator: iFC template of the MMTel subscribers (mmtel_ifc.xml: lawful interception AS and MTAS, originating
 # and terminating) with the host names of the application servers of the operator
 cp /mnt/pyhss/mmtel_ifc.xml ./default_ifc.xml
 cp /mnt/pyhss/bcc_ifc.xml ./bcc_ifc.xml

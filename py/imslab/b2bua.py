@@ -1,4 +1,4 @@
-"""Routing B2BUA for the application servers and gateways of the 5G-sip lab (TS 24.229 clause 5.7.5).
+"""Routing B2BUA for the application servers and gateways of the VoNR Emulator lab (TS 24.229 clause 5.7.5).
 
 A call has an incoming leg A (the INVITE received, usually from the S-CSCF) and an outgoing leg B. The B2BUA
   - answers 100 Trying at once and builds the outgoing INVITE from the incoming one: new Call-ID, tags, Via and

@@ -33,7 +33,7 @@ RUN echo "deb [signed-by=/usr/share/keyrings/dfx.at-rtpengine-archive-keyring.gp
 RUN perl -pi -e 's{/proc/rtpengine}{/krnl/rtpengine}g' /usr/bin/rtpengine && \
 	test "$(grep -c /krnl/rtpengine /usr/bin/rtpengine)" -ge 1
 
-LABEL org.opencontainers.image.title="5g-sip/rtpengine" \
-      org.opencontainers.image.description="RTPEngine (media relay of the P-CSCF) - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/rtpengine" \
+      org.opencontainers.image.description="RTPEngine (media relay of the P-CSCF) - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

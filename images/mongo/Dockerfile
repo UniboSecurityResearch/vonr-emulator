@@ -14,7 +14,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ENTRYPOINT []
-LABEL org.opencontainers.image.title="5g-sip/mongo" \
-      org.opencontainers.image.description="MongoDB 6.0 for the Open5GS 5G subscribers - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/mongo" \
+      org.opencontainers.image.description="MongoDB 6.0 for the Open5GS 5G subscribers - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

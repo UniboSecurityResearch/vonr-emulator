@@ -48,6 +48,9 @@ mkdir -p "$HNET"
 ) 9> "$HNET/.lock"
 cp "$HNET/curve25519-1.key" "$HNET/secp256r1-2.key" install/etc/open5gs/hnet
 
+# VoNR Emulator: the 3GPP name of the NF (TS 23.003 clause 28.3.2.3), reached through the SEPPs from another PLMN
+sed -i 's|UDM_FQDN|udm.'$FQDN_5GC'|g' install/etc/open5gs/udm.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-udmd "$@"
 

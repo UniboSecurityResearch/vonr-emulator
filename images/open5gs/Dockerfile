@@ -96,7 +96,7 @@ COPY open5gs_init.sh /
 RUN chmod +x /open5gs_init.sh
 
 WORKDIR /open5gs
-LABEL org.opencontainers.image.title="5g-sip/open5gs" \
-      org.opencontainers.image.description="Open5GS (5G SA core) and WebUI - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/open5gs" \
+      org.opencontainers.image.description="Open5GS (5G SA core) and WebUI - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

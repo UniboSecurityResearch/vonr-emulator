@@ -37,6 +37,15 @@ sed -i 's|TAC|'$TAC'|g' install/etc/open5gs/amf.yaml
 sed -i 's|NETWORK_NAME|'$NETWORK_NAME'|g' install/etc/open5gs/amf.yaml
 sed -i 's|MAX_NUM_UE|'$MAX_NUM_UE'|g' install/etc/open5gs/amf.yaml
 
+# VoNR Emulator: access control with the PLMNs of every operator of the lab (their subscribers roaming here)
+acl=""
+for o in $OPERATORS; do
+	v=${o^^}_MCC; mcc=${!v}; v=${o^^}_MNC; mnc=${!v}
+	acl+="      - plmn_id:\n          mcc: $mcc\n          mnc: $mnc\n"
+done
+awk -v acl="$acl" '/^ACCESS_CONTROL_PLMNS$/ { printf "%s", acl; next } { print }' install/etc/open5gs/amf.yaml \
+	> install/etc/open5gs/amf.yaml.tmp && mv install/etc/open5gs/amf.yaml.tmp install/etc/open5gs/amf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-amfd "$@"
 

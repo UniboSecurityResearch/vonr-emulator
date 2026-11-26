@@ -72,8 +72,8 @@ sed -i 's|SCSCF_IP|'$SCSCF_IP'|g' /etc/opensips/opensips.cfg
 sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' /etc/opensips/opensips.cfg
 sed -i 's|MYSQL_IP|'$MYSQL_IP'|g' /etc/opensips/opensips.cfg
 sed -i 's|IMS_DOMAIN|'$IMS_DOMAIN'|g' /etc/opensips/ifc.cfg
-for v in ICSCF_IP MSC_IP GTW_IP; do sed -i "s|$v|${!v}|g" /etc/opensips/opensips.cfg; done
-# 5G-sip: number analysis of the lab (route[number_analysis], included by opensips.cfg): MSISDNs of this
+for v in ICSCF_IP MSC_IP GTW_IP SLEVOOSP_IP LBIMP_IP; do [ -n "${!v}" ] && sed -i "s|$v|${!v}|g" /etc/opensips/opensips.cfg; done
+# VoNR Emulator: number analysis of the lab (route[number_analysis], included by opensips.cfg): MSISDNs of this
 # operator (IMS) and of its CS subscribers, those of the other operators (towards their IMS domain) and the PSTN
 {
 	echo "# number analysis of the S-CSCF of $OP_NAME (written by scscf_init.sh from /etc/lab.env)"
@@ -89,6 +89,25 @@ for v in ICSCF_IP MSC_IP GTW_IP; do sed -i "s|$v|${!v}|g" /etc/opensips/opensips
 		done
 	done
 	echo "	if (\$var(num) =~ \"^${PSTN_PREFIX}[0-9]{2}\$\") { \$var(dest) = \"pstn\"; return; }"
+	# the interconnection with the other service providers: their numbers and the service numbers of this operator
+	if [ -n "$SLEVOOSP_IP" ]; then
+		echo "	if (\$var(num) =~ \"^${SVC_PREFIX}[0-9]{2}\$\") { \$var(dest) = \"service\"; return; }"
+		echo "	if (\$var(num) =~ \"^${PROVIDER_PREFIX}[0-9]{2}\$\") { \$var(dest) = \"provider\"; return; }"
+	fi
+	# any other national fixed-line number (e.g. incomplete) to the BGCF: the PSTN tells what is wrong with it
+	echo "	if (\$var(num) =~ \"^${PSTN_PREFIX:0:4}[0-9]+\$\") { \$var(dest) = \"pstn\"; return; }"
 	echo "}"
 } > /etc/opensips/numbering.cfg
+# VoNR Emulator: the SIP digest passwords of the subscribers whose originating requests are authenticated
+# (route[digest_user]:
+# true for them, with their password in $avp(password))
+{
+	echo "# subscribers authenticated with SIP digest (written by scscf_init.sh from DIGEST_USERS of /etc/lab.env)"
+	echo "route[digest_user] {"
+	for e in $DIGEST_USERS; do
+		echo "	if (\$var(user) == \"${e%%:*}\") { \$avp(password) = \"${e#*:}\"; return(1); }"
+	done
+	echo "	return(-1);"
+	echo "}"
+} > /etc/opensips/digest.cfg
 exec opensips -f /etc/opensips/opensips.cfg -F "$@"

@@ -62,7 +62,7 @@ RUN cd /usr/local/opensips && \
 COPY opensips_init.sh /
 RUN chmod +x /opensips_init.sh
 
-LABEL org.opencontainers.image.title="5g-sip/opensips" \
-      org.opencontainers.image.description="OpenSIPS 3.6.0 with the lab patches (P/I/S-CSCF) - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/opensips" \
+      org.opencontainers.image.description="OpenSIPS 3.6.0 with the lab patches (P/I/S-CSCF) - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

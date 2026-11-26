@@ -1,12 +1,12 @@
 # Development tasks of the repository. The checks run in the devtools image (tools/devtools: shellcheck, ruff,
-# pytest), so they need only Docker on the host and give the same results as the CI.
+# pytest), so they need only Docker on the host and give the same results on every machine.
 #
 #   make devtools   the devtools image (make check builds it when it is missing)
 #   make check      every check (CHECKS="shell python" for some of them)
 #   make lab        lab/lab.conf, the startups, the device folders and the diagrams of docs/ again from py/topology.py
 #   make shell      shell in the devtools image, with the repository mounted on /src
 
-DEVTOOLS ?= 5g-sip/devtools:latest
+DEVTOOLS ?= vonr/devtools:latest
 CHECKS ?=
 DOCKER_RUN = docker run --rm --network none -e HOME=/tmp -u $(shell id -u):$(shell id -g)
 

@@ -1,0 +1,23 @@
+--- a/src/ue/nas/mm/radio.cpp
++++ b/src/ue/nas/mm/radio.cpp
+@@ -93,6 +93,20 @@ void NasMm::performPlmnSelection()
+             candidates.push_back(plmn);
+     }
+ 
++    // VoNR Emulator: automatic network selection (TS 23.122 clause 4.4.3.1.1): without the HPLMN or an equivalent PLMN, the
++    // other PLMNs available and not forbidden, for a UE roaming in a visited network (before, the UE selected only
++    // the HPLMN and the equivalent PLMNs, so a UE in a visited network never registered)
++    for (auto &plmn : plmns)
++    {
++        if (plmn == m_base->config->hplmn || m_storage->equivalentPlmnList->contains(plmn))
++            continue;
++        if (m_storage->forbiddenPlmnList->contains(plmn))
++            continue;
++        if (nas::utils::ServiceAreaListForbidsPlmn(m_storage->serviceAreaList->get(), nas::utils::PlmnFrom(plmn)))
++            continue;
++        candidates.push_back(plmn);
++    }
++
+     Plmn selected = candidates.empty() ? Plmn{} : candidates[0];
+ 
+     if (!selected.hasValue())

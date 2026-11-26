@@ -33,6 +33,9 @@ sed -i 's|MCC|'$MCC'|g' install/etc/open5gs/nrf.yaml
 sed -i 's|MNC|'$MNC'|g' install/etc/open5gs/nrf.yaml
 sed -i 's|MAX_NUM_UE|'$MAX_NUM_UE'|g' install/etc/open5gs/nrf.yaml
 
+# VoNR Emulator: the 3GPP name of the NF (TS 23.003 clause 28.3.2.3), reached through the SEPPs from another PLMN
+sed -i 's|NRF_FQDN|nrf.'$FQDN_5GC'|g' install/etc/open5gs/nrf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-nrfd "$@"
 

@@ -1,10 +1,11 @@
-# 5G-sip
+# VoNR Emulator
 
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 A Kathara lab of three mobile operators with 5G SA cores, IMS cores and roaming subscribers, which generates labelled
-SIP-IMS signalling: calls between the operators, the PSTN and circuit-switched subscribers, with injected anomalies,
-captured in the IMS cores and exported as signalling flows in the format of the SIP-Classifier dataset [1].
+SIP-IMS signalling of Voice over NR (VoNR): calls between the operators, the PSTN and circuit-switched subscribers,
+with injected anomalies, captured in the IMS cores and exported as signalling flows in the format of the
+SIP-Classifier dataset [1].
 
 ![Operators, inter-operator network and roaming](docs/img/topology.svg)
 
@@ -12,12 +13,16 @@ captured in the IMS cores and exported as signalling flows in the format of the 
   core (OpenSIPS P/I/S-CSCF, PyHSS, RTPEngine), with application servers (MMTel, lawful interception, broadcast call
   control, announcements, emergency), BGCF/MGCF and MSC server, and an IBCF with topology hiding on an
   inter-operator network.
-- **Roaming**: subscribers of one operator on the RAN of another, registered to their home IMS through the visited
-  P-CSCF and ATCF (local breakout of the IMS traffic).
-- **Realistic sessions**: IMS-AKA registration, GSMA IR.92 calls with preconditions, PRACK and UPDATE, iFC chains with
-  DefaultHandling, communication diversion, barring, privacy, hold, PSTN and CS interworking, emergency calls.
-- **Generator**: 35 call variants with their scope (one operator, two operators, roaming), group and session setup
-  (with or without preconditions), and 47 anomalies of the network (faults, lost call state, freezes and restarts
+- **Another service provider**: transit calls from the PSTN towards its subscribers and its calls towards the service
+  numbers of the operators, through their SLEVOOSP, authorised and settled by an OSP clearinghouse (ETSI TS 101 321);
+  the service platforms of an operator behind its load balancer (LBIMP).
+- **Roaming**: subscribers of one operator on the RAN of another with the USIM of their home operator, authenticated
+  by it through the SEPPs (N32), with a local breakout session (visited P-CSCF and ATCF) or a home-routed one (N9
+  between the UPFs, the P-CSCF of the home network).
+- **Realistic sessions**: IMS-AKA registration, SIP digest authentication of the INVITEs of some subscribers (407),
+  GSMA IR.92 calls with preconditions, PRACK and UPDATE, iFC chains with DefaultHandling, communication diversion, barring, privacy, hold, PSTN and CS interworking, emergency calls.
+- **Generator**: 40 call variants with their scope (one operator, two operators, roaming), group and session setup
+  (with or without preconditions), and 51 anomalies of the network (faults, lost call state, freezes and restarts
   of network functions, broken links, DNS misconfiguration, faulty user equipments, transport), each call planned and
   reproducible from a seed.
 - **Dataset**: the flows of the sessions between the IMS network functions (the identifiers of the network functions
@@ -27,19 +32,16 @@ captured in the IMS cores and exported as signalling flows in the format of the 
 
 ## Quick start
 
-Requirements: Linux, Docker, [Kathara](https://www.kathara.org/), the `sctp` kernel module and about 4 GB of RAM for
-the 96 devices. Step by step, from a clean host: [Installation](docs/installation.md).
+On Linux with Docker, [Kathara](https://www.kathara.org/), the `sctp` kernel module and about 4 GB of RAM
+([Installation](docs/installation.md), step by step from a clean host):
 
 ```bash
-GITLAB_TOKEN=<token> ./5g-sip images pull packages   # the images built by the GitLab CI (or: ./5g-sip images build)
-./5g-sip start --wait                                # the lab, until every UE is registered
-./5g-sip generate --calls 200 --rate 30              # a run: plan, captures, anomalies, dataset (--stop-lab: then stop)
-./5g-sip runs                                        # the runs: calls and flows of their datasets
-./5g-sip stop
-make check                                           # the tests of the code
+./vonr images pull registry <registry>/vonr         # the nine images (or: ./vonr images build)
+./vonr start --wait                                    # the lab, until every UE is registered
+./vonr generate --calls 200 --rate 30                  # a run: calls, anomalies, captures, dataset
+./vonr runs                                            # the runs, with their flows by label
+./vonr stop
 ```
-
-Every command and its options, and how to test the lab: [Usage and tests](docs/usage.md).
 
 The dataset of a run is in `runs/<run>/dataset/`: `dataset.csv` (`Replaced Signalling Description,label`) and `dialogs.csv`
 (the flows with their metadata). An example of a valid flow, a call between two subscribers of the same operator:
@@ -50,20 +52,22 @@ PCSCF,SCSCF,I:SCSCF,PCSCF,T:SCSCF,ASLI,I:ASLI,SCSCF,T:ASLI,SCSCF,I-500:SCSCF,ASL
 
 ## Documentation
 
-[docs/](docs/README.md): [installation](docs/installation.md), [usage and tests](docs/usage.md),
-[architecture](docs/architecture.md), [IMS signalling](docs/signalling.md), [generator and dataset](docs/dataset.md),
-[profiles and calibration](docs/calibration.md), [development](docs/development.md).
+| | |
+|---|---|
+| [Installation](docs/installation.md) | from a clean host to the first dataset |
+| [Usage](docs/usage.md) | every command and its options |
+| [Tests](docs/testing.md) | the tests of the code and of the lab |
+| [Generator and dataset](docs/dataset.md) | variants, anomalies, what a run writes, flows and labels |
+| [Profiles and calibration](docs/calibration.md) | uncalibrated and calibrated profiles, how a profile is calibrated |
+| [Architecture](docs/architecture.md) | operators, devices, networks, network functions in the flows |
+| [IMS signalling](docs/signalling.md) | registration, sessions, between operators, roaming, services |
+| [Images](docs/images.md) | the nine Docker images: content, download, build |
+| [Development](docs/development.md) | layout of the repository, changing the lab, adding a variant or an anomaly |
+| [Limitations and to do](docs/limitations.md) | what the lab does not model yet |
 
 ## Limitations
 
-- The 5G access of the roamers is a subscription of the visited network: the roaming of the 5G core (SEPP, N32,
-  home-routed sessions) is not modelled yet.
-- The UEs register without IPsec sec-agree; the Gm interface is not part of the flows.
-- The circuit-switched access, the PSTN and the PSAP are emulated at the SIP level; `TSC`, `SLEVOOSP` and `LBIMP` of
-  [1] have no counterpart.
-- The timing is that of a lab on one machine; the flows carry no times.
-- A calibrated profile matches the composition of the reference corpus (network functions, entry points, messages,
-  outcomes), not its sequences: the flows remain those of the lab.
+What the lab does not model yet, and what it would take: [Limitations and to do](docs/limitations.md).
 
 ## References
 

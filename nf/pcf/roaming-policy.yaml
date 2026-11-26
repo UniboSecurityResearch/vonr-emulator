@@ -1,0 +1,33 @@
+      - supi_range:
+          - SUPI_RANGE
+        slice:
+          - sst: 1
+            default_indicator: true
+            session:
+              - name: internet
+                type: 1
+                ambr:
+                  downlink: {value: 1, unit: 3}
+                  uplink: {value: 1, unit: 3}
+                qos:
+                  index: 9
+                  arp: {priority_level: 8, pre_emption_vulnerability: 1, pre_emption_capability: 1}
+              - name: ims
+                type: 1
+                ambr:
+                  downlink: {value: 3850, unit: 1}
+                  uplink: {value: 1530, unit: 1}
+                qos:
+                  index: 5
+                  arp: {priority_level: 1, pre_emption_vulnerability: 1, pre_emption_capability: 1}
+                pcc_rule:
+                  - qos:
+                      index: 1
+                      arp: {priority_level: 2, pre_emption_vulnerability: 1, pre_emption_capability: 1}
+                      mbr: {downlink: {value: 128, unit: 1}, uplink: {value: 128, unit: 1}}
+                      gbr: {downlink: {value: 128, unit: 1}, uplink: {value: 128, unit: 1}}
+                  - qos:
+                      index: 2
+                      arp: {priority_level: 4, pre_emption_vulnerability: 1, pre_emption_capability: 1}
+                      mbr: {downlink: {value: 512, unit: 1}, uplink: {value: 512, unit: 1}}
+                      gbr: {downlink: {value: 512, unit: 1}, uplink: {value: 512, unit: 1}}

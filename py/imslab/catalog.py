@@ -15,7 +15,7 @@ EXPECT = {"busy": 486, "decline": 603, "cancel-ringing": 487, "unavailable": 480
 
 # Variants. kind: caller kind -> callee kind ("ims" a 5G subscriber, "cs" a CS subscriber behind the MSC, "pstn" a
 # fixed-line number, "psap" the emergency number, "conf" an ad hoc conference of the caller to which the focus invites
-# a 5G subscriber); xop: caller and callee can belong to different operators (the scope "inter"); callee/caller: the
+# a 5G subscriber, "provider" a subscriber of another service provider, "svc" a service number of an operator); xop: caller and callee can belong to different operators (the scope "inter"); callee/caller: the
 # behaviour; svc: the MMTel services of the callee ("fwd" is replaced by a third party) or of the caller ("caller_svc")
 VARIANTS = {
     "basic":            {"w": 18, "kind": ("ims", "ims"), "xop": True},
@@ -40,6 +40,9 @@ VARIANTS = {
     "baoc-announcement": {"w": 1, "kind": ("ims", "ims"), "xop": False, "caller_svc": {"baoc": True, "announce": True}},
     "baic":             {"w": 2, "kind": ("ims", "ims"), "xop": True, "svc": {"baic": True}},
     "to-pstn":          {"w": 6, "kind": ("ims", "pstn"), "xop": False},
+    # a fixed-line number dialled with a digit missing: the S-CSCF sends it to the BGCF, the PSTN rejects it (484
+    # Address Incomplete through the MGCF)
+    "to-pstn-incomplete": {"w": 1, "kind": ("ims", "pstn"), "xop": False, "dial": "incomplete"},
     "from-pstn":        {"w": 5, "kind": ("pstn", "ims"), "xop": False},
     "to-cs":            {"w": 4, "kind": ("ims", "cs"), "xop": True},
     "from-cs":          {"w": 4, "kind": ("cs", "ims"), "xop": False},
@@ -49,7 +52,19 @@ VARIANTS = {
     # not in the default mix (w 0): ad hoc conferences with the focus of the BCCAS, only with --only conference
     "conference":       {"w": 0, "kind": ("ims", "conf"), "xop": True, "talk": (6, 9)},
     "pstn-to-cs":       {"w": 1, "kind": ("pstn", "cs"), "xop": False},
+    # the interconnection with another service provider through the SLEVOOSP of an operator (authorisation and
+    # settlement by the OSP clearinghouse): transit calls from the PSTN towards its subscribers (the ringback tone of
+    # its network as early media), and the calls of its subscribers and of the PSTN towards the service numbers of the
+    # operator (its service platforms behind the LBIMP: a recorded message that ends the call)
+    "pstn-to-provider": {"w": 3, "kind": ("pstn", "provider"), "xop": False, "callee": {"early_media": True}},
+    "pstn-to-provider-cancel": {"w": 1, "kind": ("pstn", "provider"), "xop": False,
+                                "callee": {"early_media": True, "answer": "noanswer"},
+                                "caller": {"cancel_after": (3, 8)}},
+    "provider-to-service": {"w": 1, "kind": ("provider", "svc"), "xop": False, "hangup": "callee"},
+    "pstn-to-service":  {"w": 1, "kind": ("pstn", "svc"), "xop": False, "hangup": "callee"},
 }
+EXPECT["pstn-to-provider-cancel"] = 487
+EXPECT["to-pstn-incomplete"] = 484
 
 # the behaviours of the parties also on the calls towards and from the PSTN, through the MGCF of the GTW: the off-net
 # calls are a large part of the traffic of an operator
@@ -60,13 +75,21 @@ for _base in ("busy", "decline", "cancel-ringing", "unavailable", "callee-hangup
             EXPECT[f"{_name}-{_base}"] = EXPECT[_base]
 
 # Scope of a call: "local" (subscribers of one operator in its own network, or the PSTN), "inter" (subscribers of two
-# operators), "roaming" (a 5G party in a visited network). Group: "bcc" when a 5G party is a member of the group of
+# operators), "roaming" (a 5G party in a visited network, local breakout: the P-CSCF and the ATCF of the visited
+# network), "roaming-hr" (a 5G party in a visited network with a home-routed session: the P-CSCF of its home network). Group: "bcc" when a 5G party is a member of the group of
 # the broadcast call control service (the BCCAS in its iFCs), "none" otherwise. Setup: how the caller sets up the
 # session, "precondition" (GSMA IR.92: 183, PRACK, UPDATE before the 180), "no-precondition" (reliable provisional
 # responses without preconditions), "no-100rel" (neither). The generator draws them for every call, independently of
 # the variant, with these weights (uncalibrated profile) or those of a calibrated profile (which may give the calls
 # with an anomaly weights of their own).
-SCOPES = {"local": 5, "inter": 3, "roaming": 2}
+SCOPES = {"local": 5, "inter": 3, "roaming": 2, "roaming-hr": 1}
+# share of the calls of a 5G caller in its home network whose INVITE the S-CSCF authenticates (a 407, then the INVITE
+# again with the credentials): the caller is then a subscriber with a SIP digest password (topology digest_users)
+CHALLENGED = 0.3
+# share of the calls with a lawful interception target among their 5G parties: None in the uncalibrated profile (the
+# targets of a run, generate --li-targets per operator, take part in the calls as any other line); a calibrated
+# profile takes it from its corpus (the share of the flows through the ASLI in which the ASLI stays in the session)
+INTERCEPTED = None
 GROUPS = {"none": 4, "bcc": 1}
 SETUPS = {"precondition": 6, "no-precondition": 3, "no-100rel": 1}
 DIMENSIONS = {"scopes": SCOPES, "groups": GROUPS, "setups": SETUPS}
@@ -77,16 +100,19 @@ CALLER_SETUP = {"precondition": {}, "no-precondition": {"precondition": False},
 def realize(vname, scope, group, setup="precondition"):
     """The scope, group and setup that a call of the variant can have, given those drawn: "local" and "none" when the
     variant does not allow them (one operator party only, no 5G party, an emergency session without iFCs); the MGCF
-    always supports the reliable provisional responses for the calls from the PSTN."""
+    always supports the reliable provisional responses for the calls from the PSTN; the interconnection with another
+    provider does not use the preconditions, and its calls have no reliable provisional responses."""
     kinds = ["ims" if k == "conf" else k for k in VARIANTS[vname]["kind"]]
     if setup == "no-100rel" and kinds[0] == "pstn":
         setup = "no-precondition"
+    if "provider" in kinds or "svc" in kinds:
+        setup = "no-100rel" if kinds[0] == "provider" else "no-precondition"
     ims = kinds.count("ims")
     if scope == "inter" and not (VARIANTS[vname].get("xop") and sum(k in ("ims", "cs") for k in kinds) == 2):
         scope = "local"
-    if scope == "roaming" and not ims:
+    if scope in ("roaming", "roaming-hr") and not ims:
         scope = "local"
-    if group == "bcc" and (not ims or "psap" in kinds or (scope == "roaming" and ims == 1)):
+    if group == "bcc" and (not ims or "psap" in kinds or (scope in ("roaming", "roaming-hr") and ims == 1)):
         group = "none"
     return scope, group, setup
 
@@ -104,7 +130,8 @@ def realize(vname, scope, group, setup="precondition"):
 # role: the network function the call must cross (by its variant) for the anomaly to make sense; callee: the kind of
 # callee it needs; xop_only: calls between operators or of a roaming party; inter_only: calls between subscribers of
 # two operators; needs: the setup the call must have ("100rel": reliable provisional responses, "precondition");
-# answered: the call must be answered.
+# answered: the call must be answered; from_core: the call must reach the network function from the IMS core (what
+# it does with a call of another provider before the core is not seen by the probes).
 WINDOW = 8.0          # seconds of the windows of the process and link anomalies
 ANOMALIES = {
     "mtas-500":          {"w": 5, "where": "nf", "role": "mtas", "fault": {"type": "reply", "code": 500}},
@@ -174,6 +201,14 @@ ANOMALIES = {
     "linkdown-ipx":      {"w": 1, "where": "link", "role": "ibcf", "src": "ibcf", "both": True, "xop_only": True},
     "fragments-scscf":   {"w": 1, "where": "link", "role": "scscf", "fragments": True},
     "fragments-mtas":    {"w": 1, "where": "link", "role": "mtas", "fragments": True},
+    # the interconnection with the other service providers: the clearinghouse refuses the authorisation (403 of the
+    # SLEVOOSP: no agreement, no credit) or does not answer (503 of the SLEVOOSP after two attempts), the SLEVOOSP
+    # does not answer, the LBIMP has no service platform available (503)
+    "osp-denied":        {"w": 1, "where": "nf", "role": "osp", "fault": {"type": "deny"}},
+    "osp-no-answer":     {"w": 1, "where": "nf", "role": "osp", "fault": {"type": "drop"}},
+    "slevoosp-no-answer": {"w": 1, "where": "nf", "role": "slevoosp", "fault": {"type": "drop"}, "from_core": True},
+    "lbimp-503":         {"w": 1, "where": "nf", "role": "lbimp", "fault": {"type": "reply", "code": 503,
+                                                                             "retry_after": 30}},
     # the UE loses the radio coverage during the call: no more RTP and no answer to the requests; the P-CSCF
     # releases the session when RTPEngine sees no media from it (media_watchdog.py)
     "ue-radio-loss":     {"w": 2, "where": "ue", "side": "caller", "ua_fault": {"radio_loss": 1.0},
@@ -188,8 +223,19 @@ TERM_REJECTED = {"baic", "acr-rejected"}       # rejected by the MTAS of the cal
 
 
 def crosses(role, vname):
-    """Whether a call of the variant crosses a network function of the role."""
+    """Whether a call of the variant crosses a network function of the role (the clearinghouse "osp": the calls that
+    a SLEVOOSP has authorised)."""
     ck, tk = VARIANTS[vname]["kind"]
+    interconnect = "provider" in (ck, tk) or "svc" in (ck, tk)
+    if role == "slevoosp":
+        return interconnect
+    if role == "osp":
+        return tk == "provider" or (ck == "pstn" and tk == "svc")
+    if role == "lbimp":
+        return tk == "svc"
+    if interconnect:
+        # transit through the S-CSCF; the GTW for the calls from the PSTN
+        return role == "scscf" or (role == "gtw" and ck == "pstn")
     if role in ("mtas", "asli", "pcscf", "scscf", "icscf") and "ims" not in (ck, tk):
         return False
     # the I-CSCF: the terminating side of a call towards a subscriber of an operator
@@ -211,7 +257,9 @@ def compatible(aname, vname, scope=None, setup=None):
     # leaves its network; one rejected by the MTAS of the callee (barring of incoming calls, anonymous call
     # rejection) crosses the IBCFs only towards the home network of the callee, not towards the visited network of a
     # roaming callee; a conference crosses them when the focus calls a participant of another operator.
-    if a.get("xop_only") and (scope == "local" or not VARIANTS[vname].get("xop") and "ims" not in (ck, tk)):
+    # (a home-routed roamer reaches its home network without the IBCFs: as a local call, for these anomalies)
+    if a.get("xop_only") and (scope in ("local", "roaming-hr") or not VARIANTS[vname].get("xop")
+                              and "ims" not in (ck, tk)):
         return False
     if a.get("xop_only") and (vname in ORIG_ONLY or (vname in TERM_REJECTED or tk == "conf")
                               and scope not in (None, "inter")):
@@ -221,6 +269,8 @@ def compatible(aname, vname, scope=None, setup=None):
                                 or "ims" not in (ck, tk) or "pstn" in (ck, tk)):
         return False
     if a.get("answered") and (vname in EXPECT or vname == "cfb" or "psap" in (ck, tk)):
+        return False
+    if a.get("from_core") and ck == "provider":
         return False
     if setup and ((a.get("needs") == "100rel" and setup == "no-100rel")
                   or (a.get("needs") == "precondition" and setup != "precondition")):

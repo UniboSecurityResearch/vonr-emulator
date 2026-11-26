@@ -31,6 +31,12 @@ pcf:
     # qosReference (N5, TS 29.514) -> 5QI mapping for the AppSessions
     # created by the P-CSCF. Without this section the PCF answers 403 to every request
     # with a qosReference and does not create the dedicated QoS flows.
+    # VoNR Emulator: the policies of the subscribers of the other operators roaming in this network (local breakout):
+    # this PCF
+    # has no data of theirs in its UDR, so it uses these (the roaming agreement), the same as their subscriptions
+    # (open5gs-subscribers.js); ROAMING_POLICIES: one per other operator, written by pcf_init.sh
+    policy:
+ROAMING_POLICIES
     qos_profiles:
       - reference: "conversational-voice"   # VoNR voice (dedicated QoS flow)
         qos_index: 1

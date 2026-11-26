@@ -15,8 +15,8 @@ global:
 nssf:
     sbi:
       server:
-        - address: NSSF_IP
-          port: 7777
+        - address: NSSF_FQDN
+          port: 80   # VoNR Emulator: the default port of its 3GPP name, as another PLMN reaches it through the SEPPs
       client:
         nrf:
           - uri: http://NRF_IP:7777

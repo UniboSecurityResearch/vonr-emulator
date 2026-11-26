@@ -42,7 +42,7 @@ RUN git clone https://github.com/nickvsnetworking/pyhss /pyhss && \
 RUN mkdir -p /pyhss/log/
 
 WORKDIR /pyhss
-LABEL org.opencontainers.image.title="5g-sip/pyhss" \
-      org.opencontainers.image.description="PyHSS 1.0.2 (IMS HSS, Diameter Cx/Sh) - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/pyhss" \
+      org.opencontainers.image.description="PyHSS 1.0.2 (IMS HSS, Diameter Cx/Sh) - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

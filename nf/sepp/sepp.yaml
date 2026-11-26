@@ -1,0 +1,33 @@
+# SEPP of the operator (Open5GS): the N32 towards the SEPPs of the other operators, on the inter-operator network.
+# The NFs of the operator reach it through the SCP for the requests towards another PLMN (5G roaming, TS 29.573).
+# Placeholders replaced by sepp_init.sh from /etc/lab.env; SEPP_PEERS: the SEPPs of the other operators.
+logger:
+    file:
+      path: /open5gs/install/var/log/open5gs/sepp.log
+
+sbi:
+    server:
+      no_tls: true
+    client:
+      no_tls: true
+
+global:
+  max:
+    ue: MAX_NUM_UE
+
+sepp:
+    sbi:
+      server:
+        - address: SEPP_IP
+          port: 7777
+      client:
+        scp:
+          - uri: http://SCP_IP:7777
+    n32:
+      server:
+        - sender: SEPP_FQDN
+          address: SEPP_IPX_IP
+          port: 7777
+      client:
+        sepp:
+SEPP_PEERS

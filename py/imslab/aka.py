@@ -95,9 +95,10 @@ def _split(s):
     return out
 
 
-def authorization(username, realm, nonce, uri, method, res, qop="auth", nc=1, algorithm="AKAv1-MD5"):
-    """Authorization header of the challenged request, RES as the password (RFC 3310 clause 3.3)."""
-    cnonce = os.urandom(8).hex()
+def authorization(username, realm, nonce, uri, method, res, qop="auth", nc=1, algorithm="AKAv1-MD5", cnonce=None):
+    """Authorization header of the challenged request, RES as the password (RFC 3310 clause 3.3); with a SIP digest
+    password instead of RES and algorithm MD5, the digest of RFC 2617."""
+    cnonce = cnonce or os.urandom(8).hex()
     ha1 = _md5(username.encode() + b":" + realm.encode() + b":" + res)
     ha2 = _md5(method, uri)
     ncs = f"{nc:08x}"

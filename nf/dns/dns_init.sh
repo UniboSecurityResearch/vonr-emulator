@@ -1,7 +1,7 @@
 #!/bin/bash
 # DNS of the IMS domain of the operator (BIND9): its own zone (ims_zone) and, from SIP_ZONES
 # ("<domain>=<ip>:<port> ..."), the IMS domains of the other operators towards its IBCF.
-# Copyright (c) 2020-2025, Supreeth Herle (docker_open5gs, BSD 2-Clause); adapted for the 5G-sip lab.
+# Copyright (c) 2020-2025, Supreeth Herle (docker_open5gs, BSD 2-Clause); adapted for the VoNR Emulator lab.
 set -e
 for f in epc_zone ims_zone pub_3gpp_zone e164.arpa named.conf; do cp "/mnt/dns/$f" /etc/bind/; done
 [ ${#MNC} == 3 ] && EPC_DOMAIN="epc.mnc${MNC}.mcc${MCC}.3gppnetwork.org" || EPC_DOMAIN="epc.mnc0${MNC}.mcc${MCC}.3gppnetwork.org"

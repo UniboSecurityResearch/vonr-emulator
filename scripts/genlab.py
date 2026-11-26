@@ -13,7 +13,7 @@
                            of its role script) and, when its role runs Python, the code of py/ in /opt/lab/py
 
 Run it after changing the topology, a role script, a configuration or the Python code (`make lab` does it). The
-files above lab/<device>/ are committed; the device folders are not (5g-sip start writes them again).
+files above lab/<device>/ are committed; the device folders are not (vonr start writes them again).
 Usage: scripts/genlab.py [--check | --devices]   --check: exit 1 if the committed files differ from the generated
                                                  ones; --devices: only the device folders
 """
@@ -41,6 +41,7 @@ def operator_env(op):
         "MNC": o["mnc"],
         "TAC": "1",
         "IMS_DOMAIN": t.ims_domain(op),
+        "FQDN_5GC": t.fqdn_5gc(op),
         "LAB_NETWORK": f"{o['net']}.0.0/16",
         "UE_IPV4_IMS": f"{o['ue_net']}.0.0/24",
         # the UEs open only the ims PDU session: the internet DNN of the Open5GS configurations keeps a pool
@@ -50,6 +51,10 @@ def operator_env(op):
         "CS_MSISDN_PREFIX": o["cs_msisdn"],
         "CS_USERS": str(o["cs_users"]),
     }
+    if t.interconnected(op):
+        env["SVC_PREFIX"] = o["svc_msisdn"]
+        env["SVC_USERS"] = str(t.SVC_USERS)
+        env["SVCP_PORTS"] = " ".join(str(x) for x in t.SVCP_PORTS)
     for seg, n in t.SEGMENTS.items():
         env[f"{seg.upper()}_NET"] = f"{o['net']}.{n}.0/24"
     for r in t.roles(op):
@@ -70,30 +75,45 @@ def operator_env(op):
         env[f"UE{i}_IMEI"] = f"35{ord(op) - 96}{i:011d}0"
         env[f"UE{i}_IMEISV"] = f"4370{ord(op) - 96}{i:011d}"
         env[f"UE{i}_KI"], env[f"UE{i}_OPC"], env[f"UE{i}_AMF"] = o["ki"], o["opc"], "8000"
+        if i in o.get("digest_users", ()):
+            env[f"UE{i}_DIGEST_PASSWORD"] = t.digest_password(op, msisdn)
         if i <= o.get("bcc_users", 0):
             env[f"UE{i}_IFC"] = "bcc_ifc.xml"
     env["BCC_MEMBERS"] = " ".join(m for i, _imsi, m, _ip in t.subscribers(op) if i <= o.get("bcc_users", 0))
-    # subscribers of this operator roaming elsewhere: their IMS subscriptions are in its HSS (UE<n> after the UEs)
+    env["DIGEST_USERS"] = " ".join(f"{m}:{t.digest_password(op, m)}" for i, _imsi, m, _ip in t.subscribers(op)
+                                   if i in o.get("digest_users", ()))
+    # subscribers of this operator roaming elsewhere (UE<n> after the UEs): their IMS subscriptions in its HSS and
+    # their 5G subscriptions in its UDR (ABROAD: their numbers n), with the address of their ims PDU session in the
+    # visited network (5G roaming with local breakout: the SMF of the visited network serves the session)
     out = t.roamers(home=op)
     for r in out:
         n = r["index"]
-        env[f"UE{n}_IMSI"], env[f"UE{n}_MSISDN"] = r["imsi"], r["msisdn"]
+        env[f"UE{n}_IMSI"], env[f"UE{n}_MSISDN"], env[f"UE{n}_IPV4_IMS"] = r["imsi"], r["msisdn"], r["ip"]
         env[f"UE{n}_KI"], env[f"UE{n}_OPC"], env[f"UE{n}_AMF"] = o["ki"], o["opc"], "8000"
+        env[f"UE{n}_LBO"] = "0" if r["hr"] else "1"
     env["HSS_SUB_COUNT"] = str(o["ues"] + len(out))
-    # subscribers of other operators roaming here: access subscriptions (ACC<m>, in MongoDB) and the identities of
-    # their IMS clients in the device <op>_roam (ROAM<m>)
+    env["ABROAD"] = " ".join(str(r["index"]) for r in out)
+    # subscribers of other operators roaming here (ROAM<m>): their UEs in the device <op>_roam, with the USIM of their
+    # home operator (authenticated by it through the SEPPs), and their IMS clients; ROAM_GROUPS: "<first m>:<count>"
+    # of the roamers of the same home operator, one UERANSIM process each (consecutive IMSIs)
     inb = t.roamers(visited=op)
-    env["ACC_COUNT"] = env["ROAM_COUNT"] = str(len(inb))
+    env["ROAM_COUNT"] = str(len(inb))
+    groups = []
     for r in inb:
         m, h = r["acc_index"], r["home"]
-        env[f"ACC{m}_IMSI"], env[f"ACC{m}_IPV4_IMS"] = r["acc_imsi"], r["ip"]
-        env[f"ACC{m}_KI"], env[f"ACC{m}_OPC"], env[f"ACC{m}_AMF"] = o["ki"], o["opc"], "8000"
-        env[f"ACC{m}_IMEI"] = f"35{ord(op) - 96}{50 + m:011d}0"
-        env[f"ACC{m}_IMEISV"] = f"4370{ord(op) - 96}{50 + m:011d}"
-        env[f"ACC{m}_MSISDN"] = f"{o['msisdn']}{50 + m:02d}"
         env[f"ROAM{m}_HOME"], env[f"ROAM{m}_DOMAIN"] = h, t.ims_domain(h)
         env[f"ROAM{m}_IMSI"], env[f"ROAM{m}_MSISDN"], env[f"ROAM{m}_IPV4_IMS"] = r["imsi"], r["msisdn"], r["ip"]
         env[f"ROAM{m}_KI"], env[f"ROAM{m}_OPC"] = t.OPERATORS[h]["ki"], t.OPERATORS[h]["opc"]
+        env[f"ROAM{m}_MCC"], env[f"ROAM{m}_MNC"] = t.OPERATORS[h]["mcc"], t.OPERATORS[h]["mnc"]
+        env[f"ROAM{m}_IMEI"] = f"35{ord(op) - 96}{50 + m:011d}0"
+        env[f"ROAM{m}_IMEISV"] = f"4370{ord(op) - 96}{50 + m:011d}"
+        # the P-CSCF of the roamer: of this network (local breakout), of its home network (home-routed session)
+        env[f"ROAM{m}_PCSCF_IP"] = t.nf_ip(h if r["hr"] else op, "pcscf")
+        if groups and groups[-1][2] == h:
+            groups[-1][1] += 1
+        else:
+            groups.append([m, 1, h])
+    env["ROAM_GROUPS"] = " ".join(f"{m}:{n}" for m, n, _h in groups)
     return env
 
 
@@ -104,6 +124,10 @@ def common_env():
         "PSTN_PREFIX": t.PSTN_PREFIX,
         "PSTN_USERS": str(t.PSTN_USERS),
         "EMERGENCY_NUMBERS": " ".join(t.EMERGENCY),
+        "PROVIDER_PREFIX": t.PROVIDER_PREFIX,
+        "PROVIDER_USERS": str(t.PROVIDER_USERS),
+        # shared key of the clearinghouse and of the settlement points (the tokens of the OSP authorisations)
+        "OSP_KEY": "vonr-osp-clearinghouse",
         "MAX_NUM_UE": "1024",
         "UPF_TUNTAP_MODE": "tun",
         "UPF_INTERNET_APN_IF_NAME": "ogstun",
@@ -137,8 +161,8 @@ def quote(v):
 
 
 def lab_conf():
-    out = [f"# 5G-sip: Kathara lab ({HEADER})",
-           'LAB_NAME="5G-sip: multi-operator 5G SA + IMS (Open5GS, OpenSIPS, PyHSS, UERANSIM)"',
+    out = [f"# VoNR Emulator: Kathara lab ({HEADER})",
+           'LAB_NAME="VoNR Emulator: multi-operator 5G SA + IMS (Open5GS, OpenSIPS, PyHSS, UERANSIM)"',
            'LAB_DESCRIPTION="Operators with their own 5G SA core, RAN and IMS core, interconnected through their '
            'IBCFs on an IPX network: generator of SIP-IMS signalling with injected anomalies"',
            "LAB_VERSION=0.1", 'LAB_AUTHOR="Lorenzo Rinieri"', "LAB_EMAIL=lorenzo.rinieri@unibo.it", ""]

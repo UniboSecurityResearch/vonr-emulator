@@ -2,8 +2,8 @@
 
 [Documentation](README.md) › Profiles and calibration
 
-The weights of the variants, of the scopes, groups and setups of the calls (also separately for the calls with an
-anomaly), of the anomalies, and the share of the calls with an anomaly, form a **profile**. Two kinds of profiles serve two uses of the lab:
+A **profile** holds the weights of a run: of the variants, of the scopes, groups and setups of the calls (also
+separately for the calls with an anomaly), of the anomalies, and the share of the calls with an anomaly.
 
 | Profile | Weights | Use |
 |---|---|---|
@@ -11,103 +11,108 @@ anomaly), of the anomalies, and the share of the calls with an anomaly, form a *
 | calibrated, e.g. `calibrated-sip-classifier` | fitted on the aggregate statistics of a reference corpus (`profiles/<name>.json`) | a synthetic dataset close in composition to the corpus: more data of the same kind, controlled variations of it |
 
 ```bash
-./5g-sip generate --calls 1000                                        # uncalibrated
-./5g-sip generate --calls 1000 --profile calibrated-sip-classifier    # calibrated
+./vonr generate --calls 1000                                        # uncalibrated
+./vonr generate --calls 1000 --profile calibrated-sip-classifier    # calibrated
 ```
 
 ## How a profile is calibrated
 
-[`scripts/calibrate.py`](../scripts/calibrate.py) reads a corpus in the format of the SIP-Classifier dataset (a CSV with
-`Signaling Flow` and `Class`, or `Replaced Signalling Description` and `label`), kept outside the repository, and uses
-only aggregate statistics of it:
+[`scripts/calibrate.py`](../scripts/calibrate.py) reads a corpus in the format of the SIP-Classifier dataset (a CSV
+with `Signaling Flow` and `Class`, or `Replaced Signalling Description` and `label`), kept outside the repository, and
+uses only aggregate statistics of it. The profile never contains flows of the corpus.
 
-1. the **features** of a set of flows ([`imslab/features.py`](../py/imslab/features.py)): the share of the
-   flows that cross each network function, that start at each network function (where the session enters the
-   observed core: a P-CSCF, the GTW, the IBCF...), that contain each message identifier (181, 182, 183, INFO, UPDATE,
-   PRACK, CANCEL, BYE, REFER, NOTIFY, SUBSCRIBE...), each response code to INVITE, and their length (1-4, 5-15, 16-50,
-   more than 50 messages); 52 features, computed on the valid and on the anomalous flows of the corpus;
-2. the **signatures** of the lab: the same features of the valid flows of every cell (variant, scope, group, setup)
-   and of the anomalous flows of every anomaly, measured on the runs already exported (first
-   `generate --uniform --anomalies 0` and `generate --uniform --anomalies 1`, about a thousand calls each); a cell with
-   fewer than three flows is estimated from its variant and the main effects of its scope, group and setup on that
-   variant;
-3. the **fit of the valid flows**: the weights of the variants, scopes, groups and setups, each non-negative and
-   summing to one, whose mixture of cell signatures is closest to the features of the valid flows of the corpus
-   (least squares, with a small pull towards the uncalibrated weights, `--reg`); the four sets of weights are fitted
-   in turn until they settle;
-4. the **fit of the anomalous flows**: the weights of the anomalies and the scopes, groups and setups of the calls
-   with an anomaly (an operational corpus may concentrate its anomalies on some kinds of calls), fitted in the same
-   way; the signature of an anomaly is measured on its flows weighted by the fitted mix of the variants, plus the
-   main effects of the scope, group and setup of the calls it can hit (as the generator draws them: the anomaly
-   first, then a call it can hit). Two details keep the fit honest about what a run will produce:
-   - the anomalies are fitted as **shares of the anomalous flows** and then turned into weights of the calls with
-     the anomalous flows that each anomaly gives per call: one that splits the legs of a call gives two, one that
-     often has no visible effect gives less than one, and a run weighs them so;
-   - the flows of an anomaly depend on the call it hits, and the calibrated mix of the variants is far from the
-     uniform one of the measurements (`calibrated-sip-classifier` puts 41% of the calls on `from-pstn-callee-hangup`
-     and most of the rest on calls to the PSTN): measured on uniform calls, the signature of an anomaly weighted by
-     the fitted mix rests on one or two of its flows, and the fit chooses the anomalies whose few flows happen to
-     look like the corpus. So the anomalies are **measured again on the calls of the profile**
-     (`generate --profile NAME --uniform-anomalies --anomalies 1`) and fitted again on those flows
-     (`--anomaly-runs`): the mix of the variants is then the one of the measurement and the signature of an anomaly
-     rests on all its flows (pulled towards their plain mean by `SHRINK / (effective flows + SHRINK)`,
-     `SHRINK = 5`, when the weights still rest on a few flows);
-5. the **share of the calls with an anomaly**: the one that gives the share of anomalous flows asked
-   (`--anomalous-share`, default 0.25), given how many anomalous flows an anomaly gives per call in the lab (more
-   than one when the legs are split) and how often it has no visible effect.
+1. **Features.** For a set of flows ([`imslab/features.py`](../py/imslab/features.py)), the share of the flows that
+   cross each network function, that start at each network function (where the session enters the observed core),
+   that contain each message identifier, each response code to INVITE, and their length (1-4, 5-15, 16-50, more than
+   50 messages): 52 features, computed on the valid and on the anomalous flows of the corpus.
+2. **Signatures.** The same features measured on runs of the lab: of the valid flows of every cell (variant, scope,
+   group, setup) and of the anomalous flows of every anomaly. A cell with fewer than three flows is estimated from
+   its variant and the effects of its scope, group and setup.
+3. **Fit of the valid flows.** The weights of the variants, scopes, groups and setups whose mixture of signatures is
+   closest to the valid flows of the corpus (least squares, weights non-negative and summing to one, a small pull
+   towards the uncalibrated weights, `--reg`), fitted in turn until they settle.
+4. **Fit of the anomalous flows.** The weights of the anomalies, and the scopes, groups and setups of the calls with
+   an anomaly, fitted the same way on the anomalous flows of the corpus. The anomalies are fitted as shares of the
+   anomalous flows and then turned into weights of the calls: an anomaly that splits the legs of a call gives two
+   anomalous flows, one that often has no visible effect less than one.
+5. **Share of the calls with an anomaly.** The one that gives the share of anomalous flows asked
+   (`--anomalous-share`, default 0.25).
+6. **Authenticated INVITEs.** The share of the calls from a P-CSCF whose INVITE the S-CSCF challenges (407) is taken
+   from the corpus as it is, for the valid and for the anomalous flows: the generator draws it for the calls of a 5G
+   caller in its home network (0.3 in the uncalibrated profile).
+7. **Lawful interception.** The share of the calls with a lawful interception target among their parties (the ASLI
+   stays in the session) is taken from the corpus the same way, and the generator draws it for every call with a 5G
+   party; in the uncalibrated profile the targets (`generate --li-targets`) take part in the calls as any other
+   subscriber. The calls with a target are left out of the signatures: the ASLI answers 500 to every call except
+   those to a target, so a cell measured with or without them gives different flows, and the share comes from the
+   corpus alone.
 
-The balance of the classes of the corpus is not calibrated: a corpus curated for validation has as many anomalous
-flows as its curators collected (the SIP-Classifier dataset has 10,000 valid and 8,344 anomalous flows), not the
-prevalence of the anomalies in an operational network, where they are a small part of the traffic. The calibration
-takes from the corpus what each class looks like, and the share of anomalous flows of a run is a choice: the one of
-the profile (`--anomalous-share` of the calibration) or `generate --anomalies` (share of the calls).
+**Why the anomalies are measured twice.** The flows of an anomaly depend on the call it hits, and a calibrated mix of
+the variants is far from the uniform one of the first measurements (`calibrated-sip-classifier` puts 44% of the calls
+on `from-pstn`). Weighted by that mix, the signature of an anomaly measured on uniform calls rests on one or two of
+its flows, and the fit picks the anomalies whose few flows happen to look like the corpus: it promises a distance that
+a run does not keep. So, after the first fit, the anomalies are measured again on the calls of the profile
+(`generate --uniform-anomalies`) and fitted again on those flows (`calibrate --anomaly-runs`). A signature that still
+rests on few flows is pulled towards the plain mean of its flows (`SHRINK = 5`).
 
-The profile keeps the weights, the share of the anomalous calls, the features of the corpus next to those of the
-fitted mixture (the quality of the fit, feature by feature), the runs that gave the signatures, and the share of the
-corpus flows that cross network functions the lab does not have (`TSC`, `SLEVOOSP`, `LBIMP`, `Undefined`). It never
-contains flows of the corpus.
+**What is not calibrated.** The balance of the classes: a corpus curated for validation has as many anomalous flows
+as its curators collected (the SIP-Classifier dataset has 10,000 valid and 8,344 anomalous flows), not the
+prevalence of the anomalies in an operational network. The share of anomalous flows of a run is a choice: the one of
+the profile, or `generate --anomalies` (share of the calls).
+
+## Calibrating a profile
 
 ```bash
-./5g-sip calibrate --dataset ~/data/sip_dataset.csv --name calibrated-sip-classifier
-./5g-sip calibrate --compare <run> --profile calibrated-sip-classifier    # a run next to the corpus of the profile
+# 1. the signatures: every variant and every anomaly with the same weight, about a thousand calls each
+./vonr generate --calls 1200 --rate 50 --uniform --anomalies 0 --run sig-clean
+./vonr generate --calls 1200 --rate 50 --uniform --anomalies 1 --run sig-anom
+
+# 2. the first fit
+./vonr calibrate --dataset ~/data/sip_dataset.csv --name my-profile --runs sig-clean,sig-anom
+
+# 3. the anomalies again, on the calls of the profile just fitted, and the final fit
+./vonr generate --calls 1200 --rate 40 --profile my-profile --uniform-anomalies --anomalies 1 --run sig-anom-mix
+./vonr calibrate --dataset ~/data/sip_dataset.csv --name my-profile --runs sig-clean,sig-anom \
+    --anomaly-runs sig-anom-mix
+
+# 4. the check: a run of the profile next to the corpus
+./vonr generate --calls 1000 --profile my-profile --run check
+./vonr calibrate --compare check --profile my-profile
 ```
 
-The comparison prints the features of the valid and anomalous flows of a run next to those of the corpus, and their
-distances: the check of a calibrated run.
+`--compare` prints the features of the valid and anomalous flows of the run next to those of the corpus, and their
+distances. The options: [Usage](usage.md#calibration).
 
-The signatures are those of the runs a profile was fitted on: when the lab changes what a variant or an anomaly
+The profile keeps, besides the weights, the features of the corpus next to those of the fitted mixture (the quality
+of the fit, feature by feature), the runs of its signatures, and the share of the corpus flows that cross network
+functions the lab does not have (`TSC`, `Undefined`).
+
+The signatures belong to the lab that produced them: when a change of the lab alters what a variant or an anomaly
 produces (its network functions, the calls an anomaly can hit, how a fault recognises its call), measure again and
 calibrate on the new runs only (`--runs`), or the profile mixes the old behaviour with the new one.
 
-```bash
-./5g-sip generate --calls 1200 --rate 50 --uniform --anomalies 0 --run sig5-clean
-./5g-sip generate --calls 1200 --rate 50 --uniform --anomalies 1 --run sig5-anom
-./5g-sip calibrate --dataset ~/data/sip_dataset.csv --name calibrated-sip-classifier --runs sig5-clean,sig5-anom
-# the anomalies again, on the calls of the profile just fitted
-./5g-sip generate --calls 1200 --rate 40 --profile calibrated-sip-classifier --uniform-anomalies --anomalies 1 \
-    --run sig6-anom-mix
-./5g-sip calibrate --dataset ~/data/sip_dataset.csv --name calibrated-sip-classifier --runs sig5-clean,sig5-anom \
-    --anomaly-runs sig6-anom-mix
-```
+## `calibrated-sip-classifier`
 
-The second stage is what makes the fit of the anomalous flows hold in a run. With the signatures of the uniform
-calls the fit promised a distance of 0.86 from the anomalous flows of the corpus and a run of 1000 calls gave 1.59
-(1.24 with the weights fitted before the change to shares of the flows); with the signatures of `sig6-anom-mix` the
-fit gives 1.07 and the run 1.09. The same signatures predict the anomalous flows of the earlier run (given its own
-anomalies) at a distance of 0.23, against 0.91 for those of the uniform calls.
+Calibrated on the SIP-Classifier corpus with the signatures of `sig7-clean`, `sig7-anom` and `sig10-anom-mix` (the
+procedure above), on the lab with SLEVOOSP and LBIMP. Distance from the corpus:
 
-The valid flows of a run vary more than the fit says (0.21 for the fit, 0.30 to 0.38 in runs of 1000 calls with the
-same weights): the ASLI answers 500 to the INVITE of every call except those of the lawful interception targets (one
-per operator, drawn in every run, `generate --li-targets`), and with the calibrated mix the share of the calls to a
-target goes from 13% to 30% depending on the subscriber drawn.
+| | Valid flows | Anomalous flows |
+|---|---|---|
+| the fit | 0.13 | 1.02 |
+| a run of 1000 calls | 0.14 | 1.07 |
+| for comparison: the fit on the uniform signatures only, in a run (an earlier version of the lab) | | 1.59 |
+
+The run has 25.8% anomalous flows (the profile asks 25%). The corpus has no flow in which the ASLI stays in the
+session, so the calls of the profile have no lawful interception target among their parties, and a run does not
+depend on the targets drawn (`generate --li-targets`). The S-CSCF challenges the INVITE of 30% of the calls of a 5G
+caller in its home network (27% of those with an anomaly), as in the corpus.
 
 ## What a calibration can and cannot match
 
 The calibration matches the composition of the corpus (how often each kind of node, entry point, message and outcome
 appears), not its sequences: the flows of a calibrated run are still those of the lab, with its network functions,
-its routing and its timing. The distance that remains after the fit measures what the lab cannot produce with any mix
-of its variants, scopes, groups and anomalies: network functions or procedures of the operational networks that the
-lab does not model, or a different routing of the same calls. For the SIP-Classifier corpus the largest gap is in the
-anomalous flows: almost half of them have at most 4 messages, a length that the anomalies of the network of the lab
-(faults, failures, links, misconfigurations: the network goes on with retransmissions, timeouts and error responses)
-almost never produce.
+its routing and its timing. The distance left after the fit is what the lab cannot produce with any mix: network
+functions or procedures of the operational networks that the lab does not model, or a different routing of the same
+calls. For the SIP-Classifier corpus the largest gap is in the anomalous flows: almost half of them have at most 4
+messages, a length that the anomalies of the lab (the network goes on with retransmissions, timeouts and error
+responses) almost never produce.

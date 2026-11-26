@@ -69,6 +69,9 @@ sed -i 's|OSMOEPDG_IP|'$OSMOEPDG_IP'|g' install/etc/freeDiameter/smf.conf
 # Generate TLS certificates
 ./install/etc/freeDiameter/make_certs.sh install/etc/freeDiameter
 
+# VoNR Emulator: the 3GPP name of the NF (TS 23.003 clause 28.3.2.3), reached through the SEPPs from another PLMN
+sed -i 's|SMF_FQDN|smf.'$FQDN_5GC'|g' install/etc/open5gs/smf.yaml
+
 cd install/bin || exit 1
 exec ./open5gs-smfd "$@"
 

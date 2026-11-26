@@ -16,7 +16,7 @@ RUN apt-get update && \
 
 RUN /etc/init.d/mysql stop || true
 
-LABEL org.opencontainers.image.title="5g-sip/mysql" \
-      org.opencontainers.image.description="MySQL 8 for PyHSS and the OpenSIPS CSCFs - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/mysql" \
+      org.opencontainers.image.description="MySQL 8 for PyHSS and the OpenSIPS CSCFs - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

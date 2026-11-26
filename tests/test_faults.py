@@ -4,6 +4,7 @@ import random
 import time
 
 import generate
+import topology as t
 from imslab import catalog, faults
 from imslab import sip as s
 
@@ -98,3 +99,28 @@ def test_uniform_anomalies_keep_the_calls_of_the_profile():
     assert set(w["anomalies"].values()) == {1}
     assert w["variants"] == {v: prof["variants"].get(v, 0) for v in catalog.VARIANTS}
     assert w["anomalous"] == {d: w[d] for d in catalog.DIMENSIONS}
+
+
+def test_latency_on_the_core_and_on_the_inter_operator_network():
+    lat = generate.latencies("2,20")
+    assert lat["a_scscf"] == {"eth0": "delay 2ms 0.2ms"}
+    assert lat["a_ibcf"] == {"eth0": "delay 2ms 0.2ms", "eth1": "delay 20ms 2ms"}     # IMS segment, then ipx
+    assert lat["a_router"] == {"eth3": "delay 20ms 2ms"} and lat["pstn"] == {"eth0": "delay 20ms 2ms"}
+    assert "a_amf" not in lat and "a_ue" not in lat                                  # the 5G core and the RAN: none
+    assert generate.latencies("3")["a_ibcf"]["eth1"] == "delay 3ms 0.3ms"           # IPX as CORE when missing
+
+
+def test_share_of_the_calls_with_a_lawful_interception_target(monkeypatch):
+    # a calibrated profile gives the share of the calls with a target among their 5G parties (none in the
+    # SIP-Classifier corpus); without one, the targets take part in the calls as any other line
+    args = argparse.Namespace(calls=60, rate=30.0, anomalies=0.0, profile="uncalibrated", uniform=True,
+                              uniform_anomalies=False, only=None, only_anomalies=None, li_targets=1)
+    li = [next(iter(t.subscribers(op)))[2] for op in t.OPERATORS]
+    for share in (0.0, 1.0):
+        monkeypatch.setattr(catalog, "INTERCEPTED", share)
+        calls, _f, _m, _w = generate.plan_calls(args, random.Random(3), 0.0, li)
+        for c in calls:
+            parties = {c["caller"], c["callee"], c.get("forward_to")}
+            assert c["intercepted"] == bool(set(li) & parties)
+            five_g = bool({"ims", "conf"} & {c["caller_kind"], c["callee_kind"]})
+            assert c["intercepted"] == (share == 1.0 and five_g), c

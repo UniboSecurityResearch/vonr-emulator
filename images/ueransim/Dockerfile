@@ -1,4 +1,4 @@
-# UERANSIM image (simulated 5G gNodeB and UEs) of the 5G-sip lab
+# UERANSIM image (simulated 5G gNodeB and UEs) of the VoNR Emulator lab
 #
 # Derived from the UERANSIM Dockerfile of herlesupreeth/docker_open5gs, BSD 2-Clause License,
 # Copyright (c) 2020-2025 Supreeth Herle, through the ueransim image of 5G-MCPTT (same UERANSIM build and
@@ -35,17 +35,20 @@ RUN apt-get update && \
 #    of the 5QI, GFBR/MFBR, HARQ) and optional NR physical layer (resource blocks, TDD, channel of
 #    each UE, CQI and link adaptation, TBS of TS 38.214, SR/BSR/configured grant, several cells),
 #    configured at runtime (scripts/radio-qos.sh in 5G-MCPTT)
-#  - ueransim-rrc-setup-stale-context.patch (5G-sip): a RRC Setup Request of a UE whose context the gNB still has
-#    releases that stale context as a radio link failure, so that the UE can connect again (before, the gNB discarded
-#    it and a UE that had declared a radio link failure could not connect any more)
-#  - ueransim-ue-user-plane-reactivation.patch (5G-sip): the UE knows that the user plane of its PDU sessions is
-#    released when it goes to CM-IDLE, and asks for it again with a Service Request with the Uplink data status when
-#    it has uplink data, also in CM-CONNECTED (before, a UE connected again for signalling only sent its data to a
-#    gNB without the resources of the session, and never asked for them: its data path stayed dead); a Service
+#  - ueransim-rrc-setup-stale-context.patch (VoNR Emulator): a RRC Setup Request of a UE whose context the gNB still
+#    has releases that stale context as a radio link failure, so that the UE can connect again (before, the gNB
+#    discarded it and a UE that had declared a radio link failure could not connect any more)
+#  - ueransim-ue-user-plane-reactivation.patch (VoNR Emulator): the UE knows that the user plane of its PDU sessions
+#    is released when it goes to CM-IDLE, and asks for it again with a Service Request with the Uplink data status
+#    when it has uplink data, also in CM-CONNECTED (before, a UE connected again for signalling only sent its data to
+#    a gNB without the resources of the session, and never asked for them: its data path stayed dead); a Service
 #    Request that fails (RRC release before the Service Accept, T3517) starts again while uplink data are pending
+#  - ueransim-ue-vplmn-selection.patch (VoNR Emulator): automatic network selection of TS 23.122, a UE without its
+#    HPLMN selects another PLMN available (before, only the HPLMN and the equivalent PLMNs: a UE in a visited network
+#    never registered, so the roaming of the 5G core could not be used)
 COPY patches/ueransim-pdu-session-modify.patch patches/ueransim-qos-dscp.patch \
      patches/ueransim-radio-mac.patch patches/ueransim-rrc-setup-stale-context.patch \
-     patches/ueransim-ue-user-plane-reactivation.patch /patches/
+     patches/ueransim-ue-user-plane-reactivation.patch patches/ueransim-ue-vplmn-selection.patch /patches/
 RUN git clone https://github.com/aligungr/UERANSIM && \
     cd UERANSIM && git checkout tags/${UERANSIM_VERSION} && \
     git apply /patches/ueransim-pdu-session-modify.patch && \
@@ -53,6 +56,7 @@ RUN git clone https://github.com/aligungr/UERANSIM && \
     git apply /patches/ueransim-radio-mac.patch && \
     git apply /patches/ueransim-rrc-setup-stale-context.patch && \
     git apply /patches/ueransim-ue-user-plane-reactivation.patch && \
+    git apply /patches/ueransim-ue-vplmn-selection.patch && \
     make -j`nproc`
 
 # ----------------------------------------------------------------- final image
@@ -75,7 +79,7 @@ WORKDIR /UERANSIM/build
 COPY bin/ /usr/local/bin/
 RUN chmod +x /usr/local/bin/*
 
-LABEL org.opencontainers.image.title="5g-sip/ueransim" \
-      org.opencontainers.image.description="UERANSIM v3.2.6 with the PDU Session Modify, DSCP per 5QI, UE QFI and cell MAC scheduler patches and the recovery of a UE after a radio link failure, Python 3 for the IMS clients of the lab - 5G-sip lab (from 5G-MCPTT)"
+LABEL org.opencontainers.image.title="vonr/ueransim" \
+      org.opencontainers.image.description="UERANSIM v3.2.6 with the PDU Session Modify, DSCP per 5QI, UE QFI and cell MAC scheduler patches and the recovery of a UE after a radio link failure and the selection of a visited PLMN, Python 3 for the IMS clients of the lab - VoNR Emulator lab (from 5G-MCPTT)"
 
 CMD ["/bin/bash"]

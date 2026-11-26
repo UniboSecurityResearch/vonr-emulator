@@ -12,17 +12,23 @@ def operator_var(op, name):
     return ENV.get(f"{op.upper()}_{name}", "")
 
 
+def _in(number, prefix):
+    return bool(prefix) and number.startswith(prefix) and len(number) == len(prefix) + 2
+
+
 def classify(number):
     """(kind, operator) of a number: ("ims", op) a 5G subscriber, ("cs", op) a circuit-switched subscriber of op,
-    ("pstn", None) a fixed-line number of the PSTN, (None, None) unknown."""
+    ("svc", op) a service number of op (its service platforms, behind its LBIMP), ("pstn", None) a fixed-line number
+    of the PSTN, ("provider", None) a subscriber of the other service provider, (None, None) unknown."""
     for op in operators():
-        if number.startswith(operator_var(op, "MSISDN_PREFIX")) and len(number) == len(
-                operator_var(op, "MSISDN_PREFIX")) + 2:
+        if _in(number, operator_var(op, "MSISDN_PREFIX")):
             return "ims", op
-        if number.startswith(operator_var(op, "CS_MSISDN_PREFIX")) and len(number) == len(
-                operator_var(op, "CS_MSISDN_PREFIX")) + 2:
+        if _in(number, operator_var(op, "CS_MSISDN_PREFIX")):
             return "cs", op
-    pre = ENV.get("PSTN_PREFIX", "")
-    if pre and number.startswith(pre) and len(number) == len(pre) + 2:
+        if _in(number, operator_var(op, "SVC_PREFIX")):
+            return "svc", op
+    if _in(number, ENV.get("PSTN_PREFIX", "")):
         return "pstn", None
+    if _in(number, ENV.get("PROVIDER_PREFIX", "")):
+        return "provider", None
     return None, None

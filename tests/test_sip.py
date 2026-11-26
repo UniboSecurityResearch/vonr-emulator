@@ -110,3 +110,20 @@ def test_sdp_session_name():
     sess = sdp.Session("10.11.0.2", 40000)
     sess.name = "c00042"
     assert "\r\ns=c00042\r\n" in sess.build() or "\ns=c00042\n" in sess.build()
+
+
+def test_plan_dropped_at_the_end_of_the_run():
+    # an interrupted run must not go on calling into the next one: what is left of its plan is dropped
+    import time
+    from imslab import ua
+    loop = s.Loop()
+    ep = ua.Endpoint(loop, "127.0.0.1", 0, None)
+    a, b = ep.add_line(ua.Line(ep, "100", "sip:100@x", "x")), ep.add_line(ua.Line(ep, "200", "sip:200@x", "x"))
+    now = time.time()
+    n = ep.load_plan([{"id": "c1", "t": now + 60, "role": "caller", "line": "100", "target": "200"},
+                      {"id": "c1", "t": now + 60, "role": "callee", "line": "200"},
+                      {"id": "c0", "t": now - 60, "role": "caller", "line": "100", "target": "200"}])
+    assert n == 2 and len(b.expect) == 1 and len(ep.planned) == 1
+    assert ep.drop_plan() == 2
+    assert ep.planned == [] and b.expect == [] and a.expect == []
+    assert all(t.cancelled for _w, _s, t in loop.heap)

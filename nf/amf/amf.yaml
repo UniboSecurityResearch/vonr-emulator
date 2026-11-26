@@ -37,6 +37,8 @@ amf:
           mcc: MCC
           mnc: MNC
         tac: TAC
+    access_control:   # VoNR Emulator: the subscribers of every operator (roaming)
+ACCESS_CONTROL_PLMNS
     plmn_support:
       - plmn_id:
           mcc: MCC

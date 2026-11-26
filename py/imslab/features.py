@@ -9,11 +9,12 @@ their means (the share of flows with each feature).
 """
 import collections
 
-NFS = ("ASLI", "ATCF", "BCCAS", "ECSCF", "GTW", "IBCF", "ICSCF", "MSC", "MTAS", "OPBMRF", "PCSCF", "SCSCF")
+NFS = ("ASLI", "ATCF", "BCCAS", "ECSCF", "GTW", "IBCF", "ICSCF", "LBIMP", "MSC", "MTAS", "OPBMRF", "PCSCF", "SCSCF",
+       "SLEVOOSP")
 # network functions of the operational corpus that the lab does not have
-OTHER_NFS = ("TSC", "SLEVOOSP", "LBIMP", "Undefined")
+OTHER_NFS = ("TSC", "Undefined")
 MESSAGES = ("W", "Q", "S", "R", "H", "U", "P", "C", "B", "F", "N", "E")
-INVITE_CODES = ("200", "403", "404", "408", "480", "486", "487", "500", "503", "603", "433", "484")
+INVITE_CODES = ("200", "403", "404", "407", "408", "480", "486", "487", "500", "503", "603", "433", "484")
 LENGTHS = ((1, 4), (5, 15), (16, 50), (51, 10 ** 9))      # classes of the number of messages of a flow
 
 

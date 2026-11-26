@@ -2,7 +2,8 @@
 """PSTN emulator on the inter-operator network: the fixed-line subscribers (PSTN_PREFIX + two digits) behind
 the MGCFs of the operators. A call of a fixed-line subscriber goes to the GTW (MGCF) of the operator of the
 called number; the calls from the operators are answered with the behaviour of the plan. The lines of the
-emergency numbers are the PSAP.
+emergency numbers are the PSAP. A call towards a number of another provider enters through the MGCF of the operator
+that gives the transit (via, in the plan), one towards a service number through the MGCF of its operator.
 """
 import os
 import sys
@@ -14,10 +15,19 @@ ENV = os.environ
 
 
 class Pstn(ua.Endpoint):
+    def on_request(self, req, stx):
+        # a number that is not a line: the exchange releases the call (ISUP cause 28 "invalid number format" when the
+        # number is incomplete, 1 "unallocated number" otherwise), 484 or 404 through the MGCF (TS 29.163)
+        if req.method == "INVITE" and not req.to_tag and not self.line_for(req):
+            num = s.number_of(req.ruri)
+            incomplete = bool(num) and any(n.startswith(num) and n != num for n in self.lines)
+            return self.stack.reply(stx, req.response(484 if incomplete else 404))
+        return super().on_request(req, stx)
+
     def route_for(self, line, p):
         target = p["target"]
         kind, op = numbering.classify(target)
-        op = op or numbering.operators()[0]
+        op = op or p.get("via") or numbering.operators()[0]
         dom = numbering.operator_var(op, "IMS_DOMAIN")
         return f"sip:{target}@{dom};user=phone", (numbering.operator_var(op, "GTW_IP"), 5060), []
 
