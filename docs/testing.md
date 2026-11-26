@@ -22,7 +22,8 @@ make check CHECKS="tests"        # only some: shell, python, tests, lab
 tools/check.sh python tests      # the same without Docker (shellcheck, ruff, pytest and cryptography installed)
 ```
 
-On GitHub, `.github/workflows/ci.yml` runs `tools/check.sh` on every push.
+On GitHub, `.github/workflows/ci.yml` runs `tools/check.sh` on every push; `.github/workflows/images.yml` builds and
+publishes the images ([Images](images.md#publishing-them)).
 
 Single tests, with the options of pytest, in a shell of the devtools image:
 

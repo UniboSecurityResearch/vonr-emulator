@@ -41,11 +41,13 @@ registered).
 ## Downloading them
 
 ```bash
-./vonr images pull registry <registry>/vonr              # all nine, for the architecture of this machine
-./vonr images pull registry <registry>/vonr ueransim     # only some
+./vonr images pull              # all nine, for the architecture of this machine (amd64 or arm64)
+./vonr images pull ueransim     # only some
 ```
 
-`pull` downloads `<registry>/vonr/<name>:1.0` and names it `vonr/<name>:1.0`.
+`pull` downloads `ghcr.io/unibosecurityresearch/vonr-emulator/<name>:1.0`, from the container registry of the GitHub
+repository (public, no login), and names it `vonr/<name>:1.0`. A copy of the repository hosted elsewhere downloads
+them from the same registry.
 
 From a machine that has the images, without any registry:
 
@@ -64,3 +66,18 @@ gunzip -c images.tar.gz | docker load        # on the other machine, of the same
 The images are built for the architecture of the machine. The build downloads packages and sources from the Internet
 and needs about 25 GB free; it takes from a few minutes (`idms`, `dns`) to about half an hour (`open5gs`,
 `opensips`). The log of each image is in `images/logs/<name>.log`. Options: [Usage](usage.md#images).
+
+## Publishing them
+
+On GitHub, `.github/workflows/images.yml` builds the nine images for amd64 and arm64, each on a runner of its
+architecture, and publishes them in the container registry of the repository with the tag of `lab/lab.conf`: on a
+push to `main` that changes `images/` (or the tag in `py/topology.py`), or by hand (Actions › Images › Run workflow).
+A new package of the registry is private: it must be made public once, in its settings (Package settings › Change
+visibility), for `pull` to work without a login.
+
+From a machine, instead (`docker login ghcr.io` first, with a token with the `write:packages` scope):
+
+```bash
+./vonr images build --platform linux/amd64,linux/arm64    # both platforms: the other one with QEMU, much slower
+./vonr images push
+```

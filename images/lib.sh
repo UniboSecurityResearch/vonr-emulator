@@ -12,8 +12,9 @@ FMT=$(sed -nE 's/^IMAGE = "([^"]+)"$/\1/p' "$DIR/../py/topology.py")
 TAG=${FMT##*:}
 local_name() { echo "${FMT//\{\}/$1}"; }
 
-# the generic package of the GitLab project with the images: files <image>-<arch>.tar.gz
-PACKAGE=vonr-images
+# the published images: the container registry of the GitHub repository, REGISTRY/<name>:<tag> with amd64 and arm64
+# (.github/workflows/images.yml)
+REGISTRY=ghcr.io/unibosecurityresearch/vonr-emulator
 PLATFORMS=linux/amd64,linux/arm64
 
 check_images() { # check_images <image>...: known names
@@ -21,22 +22,4 @@ check_images() { # check_images <image>...: known names
 	for img in "$@"; do
 		[[ -f $DIR/$img/Dockerfile ]] || { echo "unknown image $img (images: ${ALL[*]})" >&2; exit 2; }
 	done
-}
-
-gitlab_from_origin() { # sets GITLAB (https://host) and PROJECT (group/name) from the origin remote, if not set
-	[[ -n ${GITLAB:-} && -n ${PROJECT:-} ]] && return
-	local origin host path scheme
-	origin=$(git -C "$DIR" remote get-url origin 2> /dev/null || true)
-	origin=${origin%.git}
-	case $origin in
-		http://* | https://*) host=${origin#*://}; scheme=${origin%%://*}; path=${host#*/}; host=${host%%/*}; host=${host#*@} ;;
-		*@*:*) host=${origin#*@}; path=${host#*:}; host=${host%%:*}; scheme=https ;;
-		*) echo "no origin remote: --gitlab URL --project PATH" >&2; exit 2 ;;
-	esac
-	GITLAB=${GITLAB:-$scheme://$host}
-	PROJECT=${PROJECT:-$path}
-}
-
-package_url() { # package_url: the URL of the package of the images in the GitLab project
-	echo "$GITLAB/api/v4/projects/${PROJECT//\//%2F}/packages/generic/$PACKAGE/$TAG"
 }

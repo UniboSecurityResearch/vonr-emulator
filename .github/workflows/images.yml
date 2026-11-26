@@ -1,0 +1,100 @@
+# The nine Docker images of the lab (images/<name>/), built for amd64 and arm64 on runners of each architecture and
+# published in the container registry of the repository as ghcr.io/<owner>/<repository>/<name>:<tag>, with the tag
+# of lab/lab.conf (IMAGE of py/topology.py); images/pull.sh downloads them. On a push to main that changes images/,
+# or by hand (Actions > Images > Run workflow).
+name: Images
+on:
+  push:
+    branches: [main]
+    paths: ["images/**", "py/topology.py", ".github/workflows/images.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: images
+  cancel-in-progress: false
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+      tag: ${{ steps.list.outputs.tag }}
+      repo: ${{ steps.list.outputs.repo }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          echo "images=$(images/build.sh --list | python3 -c 'import json, sys; print(json.dumps(sys.stdin.read().split()))')" >> "$GITHUB_OUTPUT"
+          echo "tag=$(sed -nE 's/^IMAGE = "[^"]+:([^"]+)"$/\1/p' py/topology.py)" >> "$GITHUB_OUTPUT"
+          echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.list.outputs.images) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # the image of one platform, pushed by its digest: the merge job puts the two platforms under the tag
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: images/${{ matrix.image }}
+          platforms: linux/${{ matrix.arch }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=${{ needs.list.outputs.repo }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+      - run: |
+          mkdir digests
+          touch "digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: digests/*
+          retention-days: 1
+
+  merge:
+    needs: [list, build]
+    # also when some images failed: the others are published
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.list.outputs.images) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The tag with both platforms
+        working-directory: digests
+        env:
+          REF: ${{ needs.list.outputs.repo }}/${{ matrix.image }}
+          TAG: ${{ needs.list.outputs.tag }}
+        run: |
+          [ "$(ls | wc -l)" -eq 2 ] || { echo "$REF: not built for both platforms"; exit 1; }
+          docker buildx imagetools create -t "$REF:$TAG" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            $(printf "$REF@sha256:%s " *)
+          docker buildx imagetools inspect "$REF:$TAG"

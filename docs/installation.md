@@ -50,9 +50,9 @@ cd vonr-emulator
 The lab needs nine Docker images, `vonr/<name>:1.0`. They can be downloaded or built:
 
 ```bash
-./vonr images pull registry <registry>/vonr     # downloaded, for the architecture of this machine
-./vonr images build                               # or built here: from half an hour to an hour
-docker images --filter reference='vonr/*:1.0'     # nine lines
+./vonr images pull                              # downloaded, for the architecture of this machine
+./vonr images build                             # or built here: from half an hour to an hour
+docker images --filter reference='vonr/*:1.0'   # nine lines
 ```
 
 What the images contain, and the other ways to get them: [Images](images.md).
@@ -81,7 +81,7 @@ The dataset is in `runs/first/dataset/` ([Generator and dataset](dataset.md)). N
 
 ```bash
 git pull
-./vonr images pull registry <registry>/vonr     # when images/ has changed (or: ./vonr images build <name>)
+./vonr images pull                              # when images/ has changed (or: ./vonr images build <name>)
 ./vonr stop && ./vonr start --wait
 ```
 
@@ -90,7 +90,7 @@ git pull
 | Symptom | Cause and fix |
 |---|---|
 | `permission denied` on the Docker socket | the user is not in the `docker` group yet: `sudo usermod -aG docker $USER`, then log in again |
-| `images pull` fails with `not found` or `denied` | the address of the registry or the tag is wrong: [Images](images.md#downloading-them) |
+| `images pull` fails with `not found` or `denied` | the images of that tag are not published yet, or a package of the registry is still private: [Images](images.md#publishing-them) |
 | Kathara tries to pull `vonr/<name>:1.0` from Docker Hub and fails | the image is missing or has another name or tag: [step 3](#3-the-images) |
 | `lab files out of date: ./vonr lab` | `py/topology.py` changed after the files of `lab/` were generated: `./vonr lab`, then `start` |
 | `[KO] <op>_gnb: NG Setup` | the `sctp` module is not loaded: `sudo modprobe sctp`, then `./vonr stop` and `start --wait` again |

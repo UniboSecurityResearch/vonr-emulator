@@ -36,7 +36,7 @@ On Linux with Docker, [Kathara](https://www.kathara.org/), the `sctp` kernel mod
 ([Installation](docs/installation.md), step by step from a clean host):
 
 ```bash
-./vonr images pull registry <registry>/vonr         # the nine images (or: ./vonr images build)
+./vonr images pull                                     # the nine images (or: ./vonr images build)
 ./vonr start --wait                                    # the lab, until every UE is registered
 ./vonr generate --calls 200 --rate 30                  # a run: calls, anomalies, captures, dataset
 ./vonr runs                                            # the runs, with their flows by label

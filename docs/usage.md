@@ -128,6 +128,7 @@ What the images contain, how to download or build them: [Images](images.md).
 | Command | Options |
 |---|---|
 | `images build [image...]` | `--no-cache`, `--pull` (updated base images), `-k` (go on after an error), `-l` (list) |
-| `images pull registry REPO [image...]` | downloads `REPO/<name>:<tag>` for the architecture of the machine; `-t TAG` |
+| `images pull [image...]` | downloads the published images for the architecture of the machine ([Images](images.md#downloading-them)); `-t TAG`, `--repo REPO` (another registry) |
+| `images push [image...]` | publishes the images built here for amd64 and arm64 ([Images](images.md#publishing-them)); `-t TAG`, `--repo REPO`, `--platform LIST` |
 
 No image names: all nine.
