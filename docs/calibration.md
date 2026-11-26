@@ -99,13 +99,13 @@ calibrate on the new runs only (`--runs`), or the profile mixes the old behaviou
 
 ## `calibrated-sip-classifier`
 
-Calibrated on the SIP-Classifier corpus with the signatures of `sig7-clean`, `sig7-anom` and `sig10-anom-mix` (the
+Calibrated on the SIP-Classifier corpus with the signatures of `sig-clean`, `sig-anom` and `sig-anom-mix` (the
 procedure above), on the lab with SLEVOOSP and LBIMP. Distance from the corpus:
 
 | | Valid flows | Anomalous flows |
 |---|---|---|
 | the fit | 0.13 | 1.02 |
-| a run of 1000 calls | 0.14 | 1.07 |
+| a run of 1000 calls (`check`) | 0.14 | 1.07 |
 | for comparison: the fit on the uniform signatures only, in a run (an earlier version of the lab) | | 1.59 |
 
 The run has 25.8% anomalous flows (the profile asks 25%). The profile drops the retransmissions: the corpus has almost

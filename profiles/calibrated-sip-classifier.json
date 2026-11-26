@@ -1,7 +1,7 @@
 {
  "name": "calibrated-sip-classifier",
  "description": "weights calibrated on the aggregate features of sip_dataset.csv (10000 valid and 8344 anomalous flows)",
- "created": "2026-11-26 16:18:30",
+ "created": "2026-11-26 16:24:41",
  "variants": {
   "basic": 3.426,
   "callee-hangup": 0.0,
@@ -492,11 +492,11 @@
  },
  "signatures": {
   "runs": [
-   "sig7-clean",
-   "sig7-anom"
+   "sig-clean",
+   "sig-anom"
   ],
   "anomaly_runs": [
-   "sig10-anom-mix"
+   "sig-anom-mix"
   ],
   "valid_flows": 991,
   "anomalous_flows": 996,
