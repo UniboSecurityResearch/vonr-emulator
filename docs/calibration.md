@@ -46,6 +46,11 @@ uses only aggregate statistics of it. The profile never contains flows of the co
    subscriber. The calls with a target are left out of the signatures: the ASLI answers 500 to every call except
    those to a target, so a cell measured with or without them gives different flows, and the share comes from the
    corpus alone.
+8. **Retransmissions.** When at most 1% of the flows of the corpus repeat a message right after itself (0.12% in the
+   SIP-Classifier corpus: SIP over TCP, or probes that remove the retransmissions of UDP), the profile drops the
+   retransmissions from its flows (`"retransmissions": "drop"`, see [Dataset](dataset.md#dataset)), and the runs of
+   the signatures must be exported the same way: `calibrate` names those that are not, with the command that exports
+   them again.
 
 **Why the anomalies are measured twice.** The flows of an anomaly depend on the call it hits, and a calibrated mix of
 the variants is far from the uniform one of the first measurements (`calibrated-sip-classifier` puts 44% of the calls
@@ -67,7 +72,8 @@ the profile, or `generate --anomalies` (share of the calls).
 ./vonr generate --calls 1200 --rate 50 --uniform --anomalies 0 --run sig-clean
 ./vonr generate --calls 1200 --rate 50 --uniform --anomalies 1 --run sig-anom
 
-# 2. the first fit
+# 2. the first fit (for a corpus without retransmissions, first: ./vonr export sig-clean --retransmissions drop,
+#    the same for sig-anom; the runs of a profile that drops them are exported that way already)
 ./vonr calibrate --dataset ~/data/sip_dataset.csv --name my-profile --runs sig-clean,sig-anom
 
 # 3. the anomalies again, on the calls of the profile just fitted, and the final fit
@@ -102,10 +108,12 @@ procedure above), on the lab with SLEVOOSP and LBIMP. Distance from the corpus:
 | a run of 1000 calls | 0.14 | 1.07 |
 | for comparison: the fit on the uniform signatures only, in a run (an earlier version of the lab) | | 1.59 |
 
-The run has 25.8% anomalous flows (the profile asks 25%). The corpus has no flow in which the ASLI stays in the
-session, so the calls of the profile have no lawful interception target among their parties, and a run does not
-depend on the targets drawn (`generate --li-targets`). The S-CSCF challenges the INVITE of 30% of the calls of a 5G
-caller in its home network (27% of those with an anomaly), as in the corpus.
+The run has 25.8% anomalous flows (the profile asks 25%). The profile drops the retransmissions: the corpus has almost
+none, 23% of the anomalous flows of this run had them; the distances barely change, since the features record which
+network functions and messages a flow has, not how many times. The corpus has no flow in which the ASLI stays in the
+session, so the calls of the profile have no lawful interception target among their parties, and a run does not depend
+on the targets drawn (`generate --li-targets`). The S-CSCF challenges the INVITE of 30% of the calls of a 5G caller in
+its home network (27% of those with an anomaly), as in the corpus.
 
 ## What a calibration can and cannot match
 

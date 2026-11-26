@@ -41,6 +41,23 @@ def test_sessions_by_icid_and_call_map_without_ue_legs():
     assert out[0]["call_ids"] == {"leg1", "leg2"} and out[0]["icids"] == {"ic1"}
 
 
+def test_retransmissions_dropped_on_request():
+    invite = msg("INVITE sip:x SIP/2.0", "c1", "1 INVITE", "ic1")
+    m = [(1.0, "10.10.6.21", "10.10.6.20", "udp", invite),
+         (1.1, "10.10.6.20", "10.10.6.30", "udp", invite),
+         (1.6, "10.10.6.20", "10.10.6.30", "udp", invite),                    # no answer in T1: sent again
+         (1.7, "10.10.6.30", "10.10.6.20", "udp", msg("SIP/2.0 200 OK", "c1", "1 INVITE")),
+         (2.2, "10.10.6.30", "10.10.6.20", "udp", msg("SIP/2.0 200 OK", "c1", "1 INVITE")),      # no ACK yet
+         (2.3, "10.10.6.30", "10.10.6.20", "udp", msg("NOTIFY sip:x SIP/2.0", "c1", "2 NOTIFY")),
+         (2.4, "10.10.6.30", "10.10.6.20", "udp", msg("NOTIFY sip:x SIP/2.0", "c1", "3 NOTIFY"))]  # another one
+    nf = {k: v for k, v in NF.items() if v}
+    kept = flows.flow_string(flows.build(m, nf)[0]["steps"])
+    assert kept == ("PCSCF,SCSCF,I:SCSCF,MTAS,I:SCSCF,MTAS,I:MTAS,SCSCF,I-200:MTAS,SCSCF,I-200:MTAS,SCSCF,N:"
+                    "MTAS,SCSCF,N")
+    dropped = flows.flow_string(flows.build(m, nf, retransmissions=False)[0]["steps"])
+    assert dropped == "PCSCF,SCSCF,I:SCSCF,MTAS,I:MTAS,SCSCF,I-200:MTAS,SCSCF,N:MTAS,SCSCF,N"
+
+
 def _pcap(records, linktype=276):
     head = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, linktype)
     body = b""

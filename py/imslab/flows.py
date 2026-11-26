@@ -46,12 +46,15 @@ class UnionFind:
             self.parent[rb] = ra
 
 
-def build(messages, nf_of, links=()):
+def build(messages, nf_of, links=(), retransmissions=True):
     """Flows of the captured messages.
 
     messages: [(time, src ip, dst ip, transport, bytes)] in time order (imslab.pcap.sip_messages)
     nf_of:    ip -> (operator, role, NF identifier or None) (topology.nf_map())
     links:    pairs of Call-IDs of the same session (call maps of the B2BUAs)
+    retransmissions: False to keep only the first copy of a message sent again by the same sender to the same
+              receiver (same transaction: Call-ID, CSeq, branch of the top Via, method or response code), as a
+              probe that removes the retransmissions of SIP over UDP (over TCP they are not SIP messages)
     Returns [{"key", "call_ids", "steps": [(time, src NF, dst NF, message id, src op, dst op, Call-ID)], "icids",
     "all_call_ids"}], one per session that contains an INVITE between network functions (all_call_ids: also the
     Call-IDs of its legs towards the UEs, the PSTN and the CS lines)."""
@@ -78,10 +81,16 @@ def build(messages, nf_of, links=()):
         if x and y:
             uf.union(x, y)
     groups = {}
+    sent = set()
     for t, a, b, msg in parsed:
         mid = message_id(msg)
         if mid is None:
             continue
+        if not retransmissions:
+            key = (a, b, msg.call_id, msg.get("CSeq"), msg.branch, msg.method if msg.is_request else msg.code)
+            if key in sent:
+                continue
+            sent.add(key)
         g = groups.setdefault(uf.find(msg.call_id), {"call_ids": set(), "steps": [], "icids": set(),
                                                      "has_invite": False})
         g["call_ids"].add(msg.call_id)

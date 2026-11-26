@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """export.py: the dataset of a run from its captures and its events.
 
-    ./scripts/export.py <run> [--out DIR]
+    ./scripts/export.py <run> [--out DIR] [--retransmissions keep|drop]
 
 Reads the captures of a run, <run>/pcap/*.pcap (scripts/capture.sh), the events of the devices
 (<run>/events/*.jsonl) and the plan of the run (plan.json, written by the generator), and writes to <run>/dataset/
@@ -18,6 +18,10 @@ the flows of the clean calls of the same variant between the same operators. A f
 concerns it and the call ended as its variant expects; unknown (2) when a clean call did not end as expected
 (something the generator did not inject happened to it), and, with --strict, when an anomaly had no visible effect
 (otherwise such a flow is valid: its signalling is the one of a clean call).
+Retransmissions: the messages sent again by a network function over UDP (no answer in time) are in the flows, as
+captured; with drop (--retransmissions, or the "retransmissions" of the plan: that of a profile calibrated on a
+corpus without them) a flow keeps only the first copy of each message. export.json in the dataset folder records the
+choice.
 """
 import argparse
 import collections
@@ -52,6 +56,15 @@ def legacy_window(w):
     nfid = topology.NF_IDS.get(role, role.upper())
     return {"call": w["call"], "devices": [w["device"]], "start": w["start"], "end": w["end"],
             "match": [{"src": [op, nfid]}, {"dst": [op, nfid]}]}
+
+
+def exported_with(dataset_dir):
+    """The retransmissions of the flows of an exported dataset (export.json; keep for the datasets before it)."""
+    try:
+        with open(os.path.join(dataset_dir, "export.json")) as f:
+            return json.load(f).get("retransmissions", "keep")
+    except (OSError, ValueError):
+        return "keep"
 
 
 def exposed(w, steps, call):
@@ -105,6 +118,8 @@ def main():
     ap.add_argument("--strict", action="store_true", help="an anomaly without a visible effect is unknown (2)")
     ap.add_argument("--no-history", action="store_true",
                     help="reference flows of the clean calls of this run only, not of the other runs")
+    ap.add_argument("--retransmissions", choices=("keep", "drop"),
+                    help="the messages sent again over UDP in the flows (default: the plan, otherwise keep)")
     args = ap.parse_args()
     run_dir = args.run if os.path.isdir(args.run) else next(
         (os.path.join(d, args.run) for d in RUNS if os.path.isdir(os.path.join(d, args.run))), "")
@@ -113,17 +128,18 @@ def main():
     out_dir = args.out or os.path.join(run_dir, "dataset")
     os.makedirs(out_dir, exist_ok=True)
 
-    msgs = pcap.sip_messages(sorted(glob.glob(os.path.join(run_dir, "pcap", "*.pcap"))))
-    evs = events(run_dir)
-    links = [(e.get("leg_a"), e.get("leg_b")) for e in evs if e.get("kind") == "callmap"]
-    result = flows.build(msgs, topology.nf_map(), links)
-
-    plan, windows = {}, []
+    plan, windows, meta = {}, [], {}
     plan_path = os.path.join(run_dir, "plan.json")
     if os.path.exists(plan_path):
         meta = json.load(open(plan_path))
         plan = {c["id"]: c for c in meta.get("calls", [])}
         windows = meta.get("windows", []) + [legacy_window(w) for w in meta.get("netem", [])]
+    retrans = args.retransmissions or meta.get("retransmissions", "keep")
+
+    msgs = pcap.sip_messages(sorted(glob.glob(os.path.join(run_dir, "pcap", "*.pcap"))))
+    evs = events(run_dir)
+    links = [(e.get("leg_a"), e.get("leg_b")) for e in evs if e.get("kind") == "callmap"]
+    result = flows.build(msgs, topology.nf_map(), links, retransmissions=retrans == "keep")
     call_of = {}                      # Call-ID -> plan call id
     final = {}                        # plan call id -> final response of the caller
     for e in evs:
@@ -164,14 +180,15 @@ def main():
         rows.append(row(steps, g, c, cid, anomaly, anomaly_nf, applied, final))
 
     # labels: the flows of the clean calls of the same variant between the same operators are the reference, those
-    # of this run and of the other runs already exported (--no-history: only this run)
+    # of this run and of the other runs already exported with the same retransmissions (--no-history: only this run)
     clean = collections.defaultdict(set)
     for r in rows:
         if not r["anomaly"] and r["final"] == r["expected"]:
             clean[(r["variant"], r["orig_op"], r["term_op"])].add(r["flow"])
     if not args.no_history:
         for path in [p for d in RUNS for p in glob.glob(os.path.join(d, "*", "dataset", "dialogs.csv"))]:
-            if os.path.realpath(os.path.dirname(os.path.dirname(path))) == os.path.realpath(run_dir):
+            if os.path.realpath(os.path.dirname(os.path.dirname(path))) == os.path.realpath(run_dir) or \
+                    exported_with(os.path.dirname(path)) != retrans:
                 continue
             for r in csv.DictReader(open(path)):
                 if r.get("class") == "0" and not r.get("anomaly"):
@@ -198,9 +215,11 @@ def main():
         w.writeheader()
         for r in rows:
             w.writerow(r)
+    with open(os.path.join(out_dir, "export.json"), "w") as f:
+        json.dump({"retransmissions": retrans}, f)
     n = collections.Counter(r["class"] for r in rows)
     print(f"{len(msgs)} SIP messages, {len(rows)} flows: {n[0]} valid, {n[1]} anomalous, {n[2]} unknown "
-          f"-> {os.path.relpath(out_dir, ROOT)}/dataset.csv, dialogs.csv")
+          f"(retransmissions: {retrans}) -> {os.path.relpath(out_dir, ROOT)}/dataset.csv, dialogs.csv")
 
 
 if __name__ == "__main__":

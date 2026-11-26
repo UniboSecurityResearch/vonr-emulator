@@ -356,6 +356,14 @@ def weights(args):
     return w
 
 
+def retransmissions(args):
+    """The retransmissions in the flows of the dataset (scripts/export.py): those of a calibrated profile (drop when
+    its corpus has none), otherwise keep."""
+    if args.profile and args.profile != "uncalibrated" and not args.uniform:
+        return load_profile(args.profile).get("retransmissions", "keep")
+    return "keep"
+
+
 def load_profile(name):
     path = name if os.path.exists(name) else os.path.join(ROOT, "profiles", f"{name}.json")
     with open(path) as f:
@@ -612,6 +620,7 @@ def main():
             "args": {k: x for k, x in vars(args).items() if k not in ("weights_used", "anomaly_weights")},
             "weights": args.weights_used, "calls": calls,
             "faults": faults, "windows": windows, "mmtel": mmtel, "li_targets": li,
+            "retransmissions": retransmissions(args),
             "operators": {op: {"name": o["name"], "plmn": f"{o['mcc']}/{o['mnc']}", "domain": t.ims_domain(op)}
                           for op, o in t.OPERATORS.items()}}
     write_json(os.path.join(run_dir, "plan.json"), meta)

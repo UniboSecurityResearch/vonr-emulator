@@ -98,6 +98,7 @@ exporter:
 | `--out DIR` | write the dataset into `DIR` instead of `<run>/dataset/` |
 | `--strict` | a flow with an anomaly that had no visible effect is unknown (2) instead of valid |
 | `--no-history` | the reference flows of the clean calls from this run only, not from the other runs |
+| `--retransmissions keep\|drop` | the messages sent again over UDP in the flows; default: that of the profile of the run (`drop` for `calibrated-sip-classifier`), otherwise `keep` ([Dataset](dataset.md#dataset)) |
 
 ### Calibration
 

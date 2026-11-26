@@ -1,7 +1,7 @@
 {
  "name": "calibrated-sip-classifier",
  "description": "weights calibrated on the aggregate features of sip_dataset.csv (10000 valid and 8344 anomalous flows)",
- "created": "2026-11-25 13:44:44",
+ "created": "2026-11-26 16:18:30",
  "variants": {
   "basic": 3.426,
   "callee-hangup": 0.0,
@@ -51,22 +51,22 @@
   "mtas-slow": 0.0,
   "mtas-lost-ack": 0.0,
   "mtas-lost-bye": 0.0,
-  "asli-no-answer": 7.412,
-  "asli-wrong-code": 17.866,
+  "asli-no-answer": 8.04,
+  "asli-wrong-code": 17.575,
   "gtw-503": 0.0,
   "gtw-no-answer": 0.0,
   "ue-no-ack": 0.0,
   "ue-no-prack": 0.0,
   "ue-wrong-rack": 0.0,
   "ue-no-update": 0.0,
-  "ue-double-bye": 2.971,
+  "ue-double-bye": 0.0,
   "ue-bye-before-ack": 0.0,
   "ue-malformed-sdp": 0.0,
   "ue-cancel-race": 0.0,
   "ue-no-bye-answer": 0.0,
   "ue-no-prack-answer": 0.0,
   "ibcf-403": 0.0,
-  "ibcf-no-answer": 11.065,
+  "ibcf-no-answer": 11.975,
   "scscf-loss": 0.0,
   "icscf-delay": 0.0,
   "pcscf-loss": 0.0,
@@ -75,12 +75,12 @@
   "gtw-forget": 0.0,
   "ibcf-forget": 0.0,
   "mtas-release": 0.0,
-  "mtas-loop": 18.538,
+  "mtas-loop": 20.001,
   "scscf-freeze": 0.0,
   "icscf-freeze": 0.0,
   "mtas-freeze": 0.0,
   "mtas-restart": 0.0,
-  "gtw-restart": 10.193,
+  "gtw-restart": 10.409,
   "ibcf-restart": 0.0,
   "oneway-scscf-mtas": 0.0,
   "oneway-mtas-scscf": 0.0,
@@ -89,12 +89,12 @@
   "linkdown-ipx": 0.0,
   "fragments-scscf": 0.0,
   "fragments-mtas": 0.0,
-  "osp-denied": 8.724,
+  "osp-denied": 8.577,
   "osp-no-answer": 0.0,
   "slevoosp-no-answer": 0.0,
-  "lbimp-503": 14.049,
+  "lbimp-503": 14.371,
   "ue-radio-loss": 0.0,
-  "dns-missing-peer": 9.181
+  "dns-missing-peer": 9.051
  },
  "scopes": {
   "local": 50.538,
@@ -113,45 +113,47 @@
  },
  "anomalous": {
   "scopes": {
-   "local": 50.947,
-   "inter": 24.453,
+   "local": 50.58,
+   "inter": 22.877,
    "roaming": 0.0,
-   "roaming-hr": 24.599
+   "roaming-hr": 26.543
   },
   "groups": {
    "none": 100.0,
    "bcc": 0.0
   },
   "setups": {
-   "precondition": 17.658,
-   "no-precondition": 54.644,
-   "no-100rel": 27.699
+   "precondition": 17.762,
+   "no-precondition": 54.55,
+   "no-100rel": 27.688
   },
   "challenged": 0.268,
   "intercepted": 0.0
  },
  "challenged": 0.2999,
  "intercepted": 0.0,
- "anomaly_fraction": 0.2647,
+ "anomaly_fraction": 0.2583,
  "anomalous_share": 0.25,
+ "retransmissions": "drop",
  "corpus": {
   "valid": 10000,
   "anomalous": 8344,
   "anomalous_share": 0.4549,
-  "with_network_functions_not_in_the_lab": 0
+  "with_network_functions_not_in_the_lab": 0,
+  "with_a_message_repeated": 0.0012
  },
  "features": {
   "nf:ASLI": {
    "corpus_valid": 0.9068,
    "lab_valid": 0.8911,
    "corpus_anomalous": 0.44,
-   "lab_anomalous": 0.7159
+   "lab_anomalous": 0.7186
   },
   "nf:ATCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0271,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0247
+   "lab_anomalous": 0.026
   },
   "nf:BCCAS": {
    "corpus_valid": 0.0093,
@@ -169,37 +171,37 @@
    "corpus_valid": 0.9329,
    "lab_valid": 0.9402,
    "corpus_anomalous": 0.3772,
-   "lab_anomalous": 0.5529
+   "lab_anomalous": 0.5574
   },
   "nf:IBCF": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0372,
    "corpus_anomalous": 0.1808,
-   "lab_anomalous": 0.1228
+   "lab_anomalous": 0.1265
   },
   "nf:ICSCF": {
    "corpus_valid": 0.5417,
    "lab_valid": 0.5554,
    "corpus_anomalous": 0.5256,
-   "lab_anomalous": 0.3964
+   "lab_anomalous": 0.3991
   },
   "nf:LBIMP": {
    "corpus_valid": 0.013,
    "lab_valid": 0.0061,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.1487
+   "lab_anomalous": 0.1485
   },
   "nf:MSC": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0134,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0184
+   "lab_anomalous": 0.0182
   },
   "nf:MTAS": {
    "corpus_valid": 0.9241,
    "lab_valid": 0.8911,
    "corpus_anomalous": 0.5719,
-   "lab_anomalous": 0.5223
+   "lab_anomalous": 0.5326
   },
   "nf:OPBMRF": {
    "corpus_valid": 0.0,
@@ -211,19 +213,19 @@
    "corpus_valid": 0.8603,
    "lab_valid": 0.8911,
    "corpus_anomalous": 0.2616,
-   "lab_anomalous": 0.4304
+   "lab_anomalous": 0.4301
   },
   "nf:SCSCF": {
    "corpus_valid": 1.0,
    "lab_valid": 0.9866,
    "corpus_anomalous": 0.94,
-   "lab_anomalous": 0.9816
+   "lab_anomalous": 0.9818
   },
   "nf:SLEVOOSP": {
    "corpus_valid": 0.067,
    "lab_valid": 0.0955,
    "corpus_anomalous": 0.0013,
-   "lab_anomalous": 0.2411
+   "lab_anomalous": 0.2371
   },
   "first:ASLI": {
    "corpus_valid": 0.0,
@@ -253,7 +255,7 @@
    "corpus_valid": 0.5979,
    "lab_valid": 0.6106,
    "corpus_anomalous": 0.121,
-   "lab_anomalous": 0.4614
+   "lab_anomalous": 0.4654
   },
   "first:IBCF": {
    "corpus_valid": 0.0,
@@ -277,7 +279,7 @@
    "corpus_valid": 0.0,
    "lab_valid": 0.0134,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.0184
+   "lab_anomalous": 0.0182
   },
   "first:MTAS": {
    "corpus_valid": 0.0259,
@@ -295,7 +297,7 @@
    "corpus_valid": 0.3661,
    "lab_valid": 0.37,
    "corpus_anomalous": 0.1599,
-   "lab_anomalous": 0.3715
+   "lab_anomalous": 0.3679
   },
   "first:SCSCF": {
    "corpus_valid": 0.0,
@@ -307,7 +309,7 @@
    "corpus_valid": 0.0101,
    "lab_valid": 0.0061,
    "corpus_anomalous": 0.0,
-   "lab_anomalous": 0.1487
+   "lab_anomalous": 0.1485
   },
   "msg:W": {
    "corpus_valid": 0.0259,
@@ -325,13 +327,13 @@
    "corpus_valid": 0.2452,
    "lab_valid": 0.2376,
    "corpus_anomalous": 0.0505,
-   "lab_anomalous": 0.0167
+   "lab_anomalous": 0.016
   },
   "msg:R": {
    "corpus_valid": 0.7845,
    "lab_valid": 0.8001,
    "corpus_anomalous": 0.187,
-   "lab_anomalous": 0.1382
+   "lab_anomalous": 0.1359
   },
   "msg:H": {
    "corpus_valid": 0.0,
@@ -343,7 +345,7 @@
    "corpus_valid": 0.1195,
    "lab_valid": 0.1482,
    "corpus_anomalous": 0.0002,
-   "lab_anomalous": 0.0167
+   "lab_anomalous": 0.016
   },
   "msg:P": {
    "corpus_valid": 0.867,
@@ -355,13 +357,13 @@
    "corpus_valid": 0.2158,
    "lab_valid": 0.2156,
    "corpus_anomalous": 0.0242,
-   "lab_anomalous": 0.1255
+   "lab_anomalous": 0.1263
   },
   "msg:B": {
    "corpus_valid": 0.6806,
    "lab_valid": 0.674,
    "corpus_anomalous": 0.0014,
-   "lab_anomalous": 0.0762
+   "lab_anomalous": 0.0735
   },
   "msg:F": {
    "corpus_valid": 0.0,
@@ -385,37 +387,37 @@
    "corpus_valid": 0.6812,
    "lab_valid": 0.674,
    "corpus_anomalous": 0.0059,
-   "lab_anomalous": 0.0762
+   "lab_anomalous": 0.0735
   },
   "inv:403": {
    "corpus_valid": 0.0001,
    "lab_valid": 0.0194,
    "corpus_anomalous": 0.0001,
-   "lab_anomalous": 0.0951
+   "lab_anomalous": 0.0915
   },
   "inv:404": {
    "corpus_valid": 0.005,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0031,
-   "lab_anomalous": 0.1891
+   "lab_anomalous": 0.1816
   },
   "inv:407": {
    "corpus_valid": 0.1115,
    "lab_valid": 0.1245,
    "corpus_anomalous": 0.0445,
-   "lab_anomalous": 0.1148
+   "lab_anomalous": 0.1129
   },
   "inv:408": {
    "corpus_valid": 0.0032,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0006,
-   "lab_anomalous": 0.1443
+   "lab_anomalous": 0.1485
   },
   "inv:480": {
    "corpus_valid": 0.0163,
    "lab_valid": 0.0182,
    "corpus_anomalous": 0.0889,
-   "lab_anomalous": 0.0658
+   "lab_anomalous": 0.0695
   },
   "inv:486": {
    "corpus_valid": 0.0775,
@@ -427,19 +429,19 @@
    "corpus_valid": 0.2116,
    "lab_valid": 0.2156,
    "corpus_anomalous": 0.0219,
-   "lab_anomalous": 0.0811
+   "lab_anomalous": 0.0794
   },
   "inv:500": {
    "corpus_valid": 0.9068,
    "lab_valid": 0.8911,
    "corpus_anomalous": 0.4404,
-   "lab_anomalous": 0.5995
+   "lab_anomalous": 0.6052
   },
   "inv:503": {
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.0002,
-   "lab_anomalous": 0.1519
+   "lab_anomalous": 0.1516
   },
   "inv:603": {
    "corpus_valid": 0.0008,
@@ -463,30 +465,30 @@
    "corpus_valid": 0.0,
    "lab_valid": 0.0,
    "corpus_anomalous": 0.4658,
-   "lab_anomalous": 0.0184
+   "lab_anomalous": 0.0182
   },
   "len:5-15": {
    "corpus_valid": 0.0595,
    "lab_valid": 0.0287,
    "corpus_anomalous": 0.3293,
-   "lab_anomalous": 0.4361
+   "lab_anomalous": 0.4507
   },
   "len:16-50": {
    "corpus_valid": 0.7907,
    "lab_valid": 0.7956,
    "corpus_anomalous": 0.193,
-   "lab_anomalous": 0.3639
+   "lab_anomalous": 0.3651
   },
   "len:51+": {
    "corpus_valid": 0.1498,
    "lab_valid": 0.1757,
    "corpus_anomalous": 0.0119,
-   "lab_anomalous": 0.1816
+   "lab_anomalous": 0.166
   }
  },
  "error": {
   "valid": 0.1252,
-  "anomalous": 1.0193
+  "anomalous": 1.0181
  },
  "signatures": {
   "runs": [
@@ -497,7 +499,7 @@
    "sig10-anom-mix"
   ],
   "valid_flows": 991,
-  "anomalous_flows": 1041,
+  "anomalous_flows": 996,
   "estimated_cells": 498,
   "variants": {
    "basic": 17,
@@ -545,7 +547,7 @@
    "mtas-500": 26,
    "mtas-503": 25,
    "mtas-no-answer": 21,
-   "mtas-slow": 19,
+   "mtas-slow": 7,
    "mtas-lost-ack": 23,
    "mtas-lost-bye": 29,
    "asli-no-answer": 30,
@@ -557,36 +559,36 @@
    "ue-no-prack": 14,
    "ue-wrong-rack": 16,
    "ue-no-update": 20,
-   "ue-double-bye": 6,
+   "ue-double-bye": 20,
    "ue-bye-before-ack": 29,
-   "ue-malformed-sdp": 8,
-   "ue-cancel-race": 5,
+   "ue-malformed-sdp": 20,
+   "ue-cancel-race": 15,
    "ue-no-bye-answer": 25,
    "ue-no-prack-answer": 15,
    "ibcf-403": 21,
    "ibcf-no-answer": 19,
-   "scscf-loss": 19,
-   "icscf-delay": 25,
-   "pcscf-loss": 15,
-   "ibcf-loss": 18,
+   "scscf-loss": 14,
+   "icscf-delay": 16,
+   "pcscf-loss": 10,
+   "ibcf-loss": 15,
    "mtas-forget": 27,
    "gtw-forget": 22,
    "ibcf-forget": 24,
    "mtas-release": 21,
    "mtas-loop": 20,
-   "scscf-freeze": 17,
-   "icscf-freeze": 25,
-   "mtas-freeze": 30,
-   "mtas-restart": 24,
+   "scscf-freeze": 9,
+   "icscf-freeze": 13,
+   "mtas-freeze": 18,
+   "mtas-restart": 23,
    "gtw-restart": 10,
-   "ibcf-restart": 16,
-   "oneway-scscf-mtas": 28,
-   "oneway-mtas-scscf": 27,
-   "oneway-icscf-scscf": 10,
-   "linkdown-scscf-mtas": 19,
-   "linkdown-ipx": 21,
-   "fragments-scscf": 3,
-   "fragments-mtas": 7,
+   "ibcf-restart": 10,
+   "oneway-scscf-mtas": 24,
+   "oneway-mtas-scscf": 12,
+   "oneway-icscf-scscf": 13,
+   "linkdown-scscf-mtas": 18,
+   "linkdown-ipx": 20,
+   "fragments-scscf": 7,
+   "fragments-mtas": 13,
    "osp-denied": 25,
    "osp-no-answer": 26,
    "slevoosp-no-answer": 26,
@@ -599,52 +601,52 @@
    "asli-wrong-code": 25.0,
    "ibcf-no-answer": 19.0,
    "asli-no-answer": 30.0,
-   "scscf-freeze": 17.0,
-   "oneway-mtas-scscf": 27.0,
+   "scscf-freeze": 9.0,
+   "oneway-mtas-scscf": 12.0,
+   "fragments-mtas": 13.0,
    "gtw-restart": 10.0,
-   "icscf-freeze": 25.0,
+   "icscf-freeze": 13.0,
    "ue-bye-before-ack": 29.0,
    "slevoosp-no-answer": 26.0,
-   "icscf-delay": 25.0,
+   "icscf-delay": 16.0,
    "mtas-lost-ack": 23.0,
    "ue-no-prack-answer": 15.0,
-   "pcscf-loss": 15.0,
+   "ue-malformed-sdp": 20.0,
    "ibcf-403": 21.0,
    "dns-missing-peer": 36.0,
-   "mtas-freeze": 30.0,
+   "mtas-freeze": 18.0,
    "mtas-503": 25.0,
-   "scscf-loss": 19.0,
-   "mtas-slow": 19.0,
    "gtw-forget": 22.0,
-   "mtas-restart": 24.0,
+   "mtas-restart": 23.0,
    "mtas-lost-bye": 29.0,
    "mtas-forget": 27.0,
-   "ibcf-loss": 18.0,
+   "fragments-scscf": 7.0,
+   "ibcf-loss": 15.0,
    "ue-radio-loss": 34.0,
-   "linkdown-scscf-mtas": 19.0,
+   "linkdown-scscf-mtas": 18.0,
    "ue-wrong-rack": 16.0,
    "mtas-no-answer": 21.0,
-   "oneway-scscf-mtas": 28.0,
+   "oneway-scscf-mtas": 24.0,
    "gtw-no-answer": 30.0,
    "mtas-500": 26.0,
-   "oneway-icscf-scscf": 10.0,
-   "ue-malformed-sdp": 8.0,
+   "oneway-icscf-scscf": 13.0,
    "mtas-release": 21.0,
    "ue-no-ack": 24.0,
    "ue-no-update": 20.0,
-   "linkdown-ipx": 21.0,
+   "linkdown-ipx": 20.0,
    "osp-denied": 25.0,
    "ibcf-forget": 24.0,
    "ue-no-bye-answer": 25.0,
    "gtw-503": 16.0,
-   "ue-cancel-race": 5.0,
-   "ue-double-bye": 6.0,
+   "ue-cancel-race": 15.0,
+   "scscf-loss": 14.0,
+   "mtas-slow": 7.0,
+   "ue-double-bye": 20.0,
    "mtas-loop": 20.0,
-   "ibcf-restart": 16.0,
+   "ibcf-restart": 10.0,
    "ue-no-prack": 14.0,
    "lbimp-503": 20.0,
-   "fragments-mtas": 7.0,
-   "fragments-scscf": 3.0
+   "pcscf-loss": 10.0
   },
   "shrink": 5,
   "missing_variants": [],

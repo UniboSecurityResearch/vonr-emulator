@@ -27,6 +27,9 @@ setup) and for the anomalies, and finds the weights whose mixture is closest to 
   - the shares of the calls whose INVITE the S-CSCF authenticates (407) and of the calls with a lawful interception
     target: taken from the corpus as they are; the calls with a target are left out of the signatures (the
     SIP-Classifier corpus has none: the ASLI always answers 500);
+  - the retransmissions (the messages sent again over UDP): dropped from the flows of the profile when the corpus
+    has (almost) none, kept otherwise; the runs of the signatures must then be exported the same way
+    (scripts/export.py --retransmissions drop);
   - the share of the calls with an anomaly: the one that gives the share of anomalous flows asked (--anomalous-share),
     given how many anomalous flows an anomaly gives per call and how often it has no visible effect. The balance of
     the classes of the corpus is not calibrated: a corpus curated for validation (as the SIP-Classifier one) has as
@@ -61,6 +64,7 @@ from imslab import catalog, features  # noqa: E402
 
 MIN_SAMPLES = 3        # flows of a cell or of an anomaly for its own signature
 SHRINK = 5             # effective flows at which the signature of an anomaly weighs as much as its plain mean
+REPEATED_MAX = 0.01    # share of the corpus flows with a message repeated at most, to drop the retransmissions
 MIN_EFFECT = 8         # flows of a subset for a main effect (a scope, group or setup on a variant or an anomaly)
 DIMS = ("scopes", "groups", "setups")
 FIELD = {"scopes": "scope", "groups": "group", "setups": "setup"}
@@ -148,11 +152,21 @@ def corpus_features(path):
     return valid, anomalous, other
 
 
-def load_runs(names):
+def exported_with(name):
+    """The retransmissions of the flows of an exported run (dataset/export.json; keep for the runs before it)."""
+    try:
+        with open(os.path.join(RUNS, name, "dataset", "export.json")) as f:
+            return json.load(f).get("retransmissions", "keep")
+    except (OSError, ValueError):
+        return "keep"
+
+
+def load_runs(names, retrans="keep"):
     """The rows of the dialogs of the runs planned with scopes and groups, each with the variant weights of its run
     (_pv), and the anomalies planned in them; without the calls with a lawful interception target (the generator
-    draws them with the share of the corpus, see calibrate)."""
-    rows, planned, used = [], collections.Counter(), []
+    draws them with the share of the corpus, see calibrate). The runs must be exported with the retransmissions of
+    the profile (retrans)."""
+    rows, planned, used, other = [], collections.Counter(), [], []
     for name in names:
         plan_p = os.path.join(RUNS, name, "plan.json")
         dial_p = os.path.join(RUNS, name, "dataset", "dialogs.csv")
@@ -160,6 +174,9 @@ def load_runs(names):
             continue
         plan = json.load(open(plan_p))
         if "weights" not in plan:
+            continue
+        if exported_with(name) != retrans:
+            other.append(name)
             continue
         vw = collections.Counter()
         for v, x in plan["weights"]["variants"].items():
@@ -178,6 +195,9 @@ def load_runs(names):
             if r["variant"] in catalog.VARIANTS:
                 r["_pv"] = pv
                 rows.append(r)
+    if other:
+        sys.exit(f"runs exported with the retransmissions {'kept' if retrans == 'drop' else 'dropped'}, the corpus "
+                 f"needs them {retrans}: " + "; ".join(f"./vonr export {n} --retransmissions {retrans}" for n in other))
     return rows, planned, used
 
 
@@ -369,12 +389,17 @@ def calibrate(args):
     t_valid, t_anom = mean_vec(valid, ks), mean_vec(anomalous, ks)
     corpus_share = len(anomalous) / max(1, len(valid) + len(anomalous))
     share = args.anomalous_share
+    # the retransmissions: a corpus whose flows (almost) never repeat a message right after itself was captured or
+    # prepared without them (SIP over TCP, or a probe that removes them): the profile drops them too
+    repeated = sum(any(x == y for x, y in zip(st, st[1:])) for st in (fl.split(":") for fl in valid + anomalous))
+    repeated = round(repeated / max(1, len(valid) + len(anomalous)), 4)
+    retrans = "drop" if repeated <= REPEATED_MAX else "keep"
 
     names = args.runs.split(",") if args.runs else sorted(os.listdir(RUNS))
-    rows, planned, used = load_runs(names)
+    rows, planned, used = load_runs(names, retrans)
     arows, aused = rows, used
     if args.anomaly_runs:
-        arows, planned, aused = load_runs(args.anomaly_runs.split(","))
+        arows, planned, aused = load_runs(args.anomaly_runs.split(","), retrans)
     clean = [r for r in rows if r["class"] == "0" and not r["anomaly"]]
     anom = [r for r in arows if r["class"] == "1" and r["anomaly"] in catalog.ANOMALIES]
     sig = CellSignatures(clean, ks)
@@ -425,9 +450,9 @@ def calibrate(args):
         "anomalous": dict({d: pct(wa[d]) for d in DIMS}, challenged=challenged(anomalous),
                           intercepted=intercepted(anomalous)),
         "challenged": challenged(valid), "intercepted": intercepted(valid),
-        "anomaly_fraction": round(fraction, 4), "anomalous_share": share,
+        "anomaly_fraction": round(fraction, 4), "anomalous_share": share, "retransmissions": retrans,
         "corpus": {"valid": len(valid), "anomalous": len(anomalous), "anomalous_share": round(corpus_share, 4),
-                   "with_network_functions_not_in_the_lab": other},
+                   "with_network_functions_not_in_the_lab": other, "with_a_message_repeated": repeated},
         "features": {k: {"corpus_valid": round(t_valid[i], 4), "lab_valid": round(mix_v[i], 4),
                          "corpus_anomalous": round(t_anom[i], 4), "lab_anomalous": round(mix_a[i], 4)}
                      for i, k in enumerate(ks)},
@@ -456,6 +481,7 @@ def calibrate(args):
           f"{profile['anomalous']['challenged']}")
     print(f"calls with a lawful interception target (the ASLI in the session): valid {profile['intercepted']}, "
           f"anomalous {profile['anomalous']['intercepted']}")
+    print(f"retransmissions: {retrans} (corpus flows with a message repeated right after itself: {repeated})")
     print(f"calls with an anomaly: {profile['anomaly_fraction']} (anomalous flows: {share}; in the corpus "
           f"{corpus_share:.3f}, not calibrated)")
     missing = profile["signatures"]["missing_variants"] + profile["signatures"]["missing_anomalies"]
@@ -469,6 +495,10 @@ def compare(args):
     prof = json.load(open(args.profile if os.path.exists(args.profile)
                           else os.path.join(ROOT, "profiles", f"{args.profile}.json")))
     rows = list(csv.DictReader(open(os.path.join(RUNS, args.compare, "dataset", "dialogs.csv"))))
+    if exported_with(args.compare) != prof.get("retransmissions", "keep"):
+        print(f"note: {args.compare} is exported with the retransmissions {exported_with(args.compare)}, the profile "
+              f"{prof.get('retransmissions', 'keep')} (./vonr export {args.compare} --retransmissions "
+              f"{prof.get('retransmissions', 'keep')})")
     ks = [k for k in features.keys() if k in prof["features"]]
     run_v = mean_vec([r["flow"] for r in rows if r["class"] == "0"], ks)
     run_a = mean_vec([r["flow"] for r in rows if r["class"] == "1"], ks)

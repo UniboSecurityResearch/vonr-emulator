@@ -101,6 +101,13 @@ responses as the identifier of their method followed by the code (`I-200`, `P-20
 (the B2BUAs change the Call-ID) are put together with the IMS charging identifier and the call maps of the application
 servers.
 
+**Retransmissions.** A network function that sends a message over UDP and gets no answer in time sends it again (RFC
+3261 clause 17); over TCP the transport resends the lost segments and the SIP message appears once. The flows keep
+these retransmissions as captured, unless the run uses a profile calibrated on a corpus without them
+(`calibrated-sip-classifier`): then a flow keeps only the first copy of each message (same sender and receiver,
+same transaction). Two messages of different transactions (two NOTIFYs, a BYE sent again after a 408) are not
+retransmissions and stay. `dataset/export.json` records the choice; `export --retransmissions keep|drop` changes it.
+
 ### Labels
 
 | `label` | Meaning |
